@@ -134,10 +134,7 @@ export const useVibeCustomStore = create<VibeCustomStoreState>((set, get) => ({
           ...state.threadStates,
           [threadId]: { ...current, uiOption },
         },
-        drawerOpenByThread:
-          uiOption === "popover"
-            ? state.drawerOpenByThread
-            : { ...state.drawerOpenByThread, [threadId]: true },
+        drawerOpenByThread: { ...state.drawerOpenByThread, [threadId]: true },
       };
     });
     void sendThreadPatch(threadId, { uiOption });

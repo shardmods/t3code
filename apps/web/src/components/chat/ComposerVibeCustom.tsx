@@ -206,10 +206,10 @@ function PrefillEditorBody(props: {
       />
 
       {showLowEffortNudge ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/35 bg-warning/10 px-2.5 py-1.5 text-[11.5px] text-foreground/90">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/25 bg-primary/8 px-2.5 py-1.5 text-[11.5px] text-foreground/90">
           <span>
-            <strong>{currentEffort}</strong> effort re-thinks and can override prefills on Mistral
-            Large 4.
+            Auto-using <strong>Low</strong> effort for this prefill on Mistral Large 4 (thread is{" "}
+            <strong>{currentEffort}</strong>).
           </span>
           {onSwitchEffortLow ? (
             <Button
@@ -217,9 +217,9 @@ function PrefillEditorBody(props: {
               size="xs"
               variant="outline"
               onClick={onSwitchEffortLow}
-              className="h-6 border-warning/50 px-2 text-[11px] font-medium text-warning hover:bg-warning/15"
+              className="h-6 px-2 text-[11px] font-medium"
             >
-              Switch to Low
+              Set thread to Low
             </Button>
           ) : null}
         </div>
@@ -235,8 +235,9 @@ function PrefillEditorBody(props: {
 export function ComposerVibeProfileControl(props: {
   readonly threadId: string;
   readonly size: ComposerControlSize;
+  readonly hidden?: boolean;
 }) {
-  const { threadId, size } = props;
+  const { threadId, size, hidden = false } = props;
   const profiles = useVibeCustomStore((s) => s.profiles);
   const profilesLoading = useVibeCustomStore((s) => s.profilesLoading);
   const loadProfiles = useVibeCustomStore((s) => s.loadProfiles);
@@ -337,7 +338,7 @@ export function ComposerVibeProfileControl(props: {
 
   return (
     <Popover
-      open={open}
+      open={open && !hidden}
       onOpenChange={(nextOpen) => {
         setOpen(nextOpen);
         if (nextOpen) {
@@ -632,55 +633,72 @@ export function ComposerVibeThoughtControl(props: {
   readonly currentEffort: string | null;
   readonly onSwitchEffortLow?: (() => void) | undefined;
   readonly size: ComposerControlSize;
+  readonly hidden?: boolean;
 }) {
-  const { threadId, selectedModel, currentEffort, onSwitchEffortLow, size } = props;
+  const { threadId, selectedModel, currentEffort, onSwitchEffortLow, size, hidden = false } = props;
   const uiOption = useVibeCustomStore((s) => s.uiOption);
   const drawerOpen = useVibeCustomStore((s) => Boolean(s.drawerOpenByThread[threadId]));
+  const setDrawerOpen = useVibeCustomStore((s) => s.setDrawerOpen);
   const toggleDrawerOpen = useVibeCustomStore((s) => s.toggleDrawerOpen);
   const threadState = useVibeCustomStore(
     (s) => s.threadStates[threadId] ?? EMPTY_VIBE_CUSTOM_THREAD_STATE,
   );
-  const [popoverOpen, setPopoverOpen] = useState(false);
 
   const hasPrefill = threadState.reasoningPrefill.trim().length > 0;
-  const isActive =
-    (uiOption === "popover" ? popoverOpen : drawerOpen) || hasPrefill;
+  const isActive = drawerOpen || hasPrefill;
 
-  const triggerButton = (
-    <ComposerControl
-      size={size}
-      aria-pressed={isActive}
-      onClick={uiOption === "popover" ? undefined : () => toggleDrawerOpen(threadId)}
-      className={cn(
-        isActive && "bg-primary/12 text-primary hover:bg-primary/18 hover:text-primary",
-      )}
-      title="Prefill Mistral reasoning / opening thought"
-    >
+  const triggerContents = (
+    <>
       <BrainIcon className="size-3.5 shrink-0" />
       <span data-composer-control-label>Thought</span>
       {hasPrefill ? (
-        <span
-          className="size-1.5 rounded-full bg-primary"
-          aria-hidden="true"
-        />
+        <span className="size-1.5 rounded-full bg-primary" aria-hidden="true" />
       ) : null}
-    </ComposerControl>
+    </>
   );
 
   if (uiOption !== "popover") {
-    return triggerButton;
+    return (
+      <ComposerControl
+        size={size}
+        aria-pressed={isActive}
+        onClick={() => toggleDrawerOpen(threadId)}
+        className={cn(
+          isActive && "bg-primary/12 text-primary hover:bg-primary/18 hover:text-primary",
+        )}
+        title="Prefill Mistral reasoning / opening thought"
+      >
+        {triggerContents}
+      </ComposerControl>
+    );
   }
 
   return (
-    <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
-      <PopoverTrigger render={triggerButton} />
+    <Popover
+      open={drawerOpen && !hidden}
+      onOpenChange={(nextOpen) => setDrawerOpen(threadId, nextOpen)}
+    >
+      <PopoverTrigger
+        render={
+          <ComposerControl
+            size={size}
+            aria-pressed={isActive}
+            className={cn(
+              isActive && "bg-primary/12 text-primary hover:bg-primary/18 hover:text-primary",
+            )}
+            title="Prefill Mistral reasoning / opening thought"
+          />
+        }
+      >
+        {triggerContents}
+      </PopoverTrigger>
       <PopoverPopup side="top" align="end" className="w-96 max-w-[calc(100vw-2rem)] p-2">
         <PrefillEditorBody
           threadId={threadId}
           selectedModel={selectedModel}
           currentEffort={currentEffort}
           onSwitchEffortLow={onSwitchEffortLow}
-          onHide={() => setPopoverOpen(false)}
+          onHide={() => setDrawerOpen(threadId, false)}
           compact
         />
       </PopoverPopup>
@@ -689,7 +707,8 @@ export function ComposerVibeThoughtControl(props: {
 }
 
 /**
- * Attached drawer (Option A: "drawer") or collapsed pinned indicator strip (for Drawer & Popover modes).
+ * Attached drawer (Option A: "drawer") or collapsed pinned indicator strip (all modes).
+ * Also renders Option C ("inline") fallback if mobile composer surface is collapsed.
  * Mounts inside <ComposerBanner.Column> right above the composer card.
  */
 export function ComposerVibePrefillBanner(props: {
@@ -697,8 +716,15 @@ export function ComposerVibePrefillBanner(props: {
   readonly selectedModel: string;
   readonly currentEffort: string | null;
   readonly onSwitchEffortLow?: (() => void) | undefined;
+  readonly composerCollapsedMobile?: boolean;
 }) {
-  const { threadId, selectedModel, currentEffort, onSwitchEffortLow } = props;
+  const {
+    threadId,
+    selectedModel,
+    currentEffort,
+    onSwitchEffortLow,
+    composerCollapsedMobile = false,
+  } = props;
   const uiOption = useVibeCustomStore((s) => s.uiOption);
   const drawerOpen = useVibeCustomStore((s) => Boolean(s.drawerOpenByThread[threadId]));
   const setDrawerOpen = useVibeCustomStore((s) => s.setDrawerOpen);
@@ -709,8 +735,8 @@ export function ComposerVibePrefillBanner(props: {
 
   const hasPrefill = threadState.reasoningPrefill.trim().length > 0;
 
-  // Option A expanded attached drawer
-  if (uiOption === "drawer" && drawerOpen) {
+  // Option A expanded attached drawer (or Option C fallback when mobile composer is collapsed)
+  if ((uiOption === "drawer" || (uiOption === "inline" && composerCollapsedMobile)) && drawerOpen) {
     return (
       <ComposerBanner.Attachment data-vibe-prefill-drawer="true">
         <ComposerBanner.Root variant="default" className="p-0">
@@ -726,12 +752,8 @@ export function ComposerVibePrefillBanner(props: {
     );
   }
 
-  // Collapsed pinned indicator (when drawer/inline is hidden or popover is closed, and a pinned prefill is active)
-  if (
-    hasPrefill &&
-    threadState.reasoningPrefillPinned &&
-    (uiOption === "popover" || !drawerOpen)
-  ) {
+  // Collapsed pinned indicator (when editor is closed in ANY mode and a pinned prefill is active)
+  if (hasPrefill && threadState.reasoningPrefillPinned && !drawerOpen) {
     return (
       <ComposerBanner.Attachment data-vibe-prefill-pinned-strip="true">
         <ComposerBanner.Root variant="info" className="px-3 py-1.5">

@@ -282,6 +282,7 @@ export function ComposerControlsBar(props: {
           <ComposerVibeProfileControl
             threadId={props.vibeCustomThreadId}
             size={controlSize}
+            hidden={composerControlsHidden}
           />
           <ComposerVibeThoughtControl
             threadId={props.vibeCustomThreadId}
@@ -289,6 +290,7 @@ export function ComposerControlsBar(props: {
             currentEffort={props.vibeCurrentEffort ?? null}
             onSwitchEffortLow={props.onSwitchVibeEffortLow}
             size={controlSize}
+            hidden={composerControlsHidden}
           />
         </>
       ) : null}

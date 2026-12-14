@@ -365,17 +365,23 @@ function resolveMistralApiKey(): string | null {
 export function rewriteMistralChatCompletionBody(
   rawBody: Buffer,
   threadId: string,
-): { body: Buffer; modified: boolean } {
+): {
+  body: Buffer;
+  modified: boolean;
+  injectedPrefill: string | null;
+  modelName: string | null;
+} {
   let payload: Record<string, unknown>;
   try {
     payload = JSON.parse(rawBody.toString("utf8")) as Record<string, unknown>;
   } catch {
-    return { body: rawBody, modified: false };
+    return { body: rawBody, modified: false, injectedPrefill: null, modelName: null };
   }
 
+  const modelName = typeof payload.model === "string" ? payload.model : null;
   const messages = payload.messages;
   if (!Array.isArray(messages)) {
-    return { body: rawBody, modified: false };
+    return { body: rawBody, modified: false, injectedPrefill: null, modelName };
   }
 
   const metadata =
@@ -385,7 +391,7 @@ export function rewriteMistralChatCompletionBody(
   const callType = typeof metadata?.call_type === "string" ? metadata.call_type : null;
   // Leave utility calls (titles, compaction) untouched, matching vibe-custom.
   if (callType !== "main_call" && callType !== "secondary_call" && !("tools" in payload)) {
-    return { body: rawBody, modified: false };
+    return { body: rawBody, modified: false, injectedPrefill: null, modelName };
   }
 
   const state = getVibeCustomThreadState(threadId);
@@ -438,6 +444,7 @@ export function rewriteMistralChatCompletionBody(
   const lastMsg = nextMessages.length > 0 ? nextMessages[nextMessages.length - 1] : null;
   const lastRole =
     lastMsg && typeof lastMsg === "object" ? (lastMsg as Record<string, unknown>).role : null;
+  let injectedPrefill: string | null = null;
 
   if (prefill.length > 0 && lastRole === "user") {
     const syntheticCallId = `pre${NodeCrypto.randomBytes(3).toString("hex")}`;
@@ -454,7 +461,7 @@ export function rewriteMistralChatCompletionBody(
           {
             id: syntheticCallId,
             type: "function",
-            function: { name: "think", arguments: "{}" },
+            function: { name: "think", arguments: JSON.stringify({ thought: prefill }) },
           },
         ],
       },
@@ -465,6 +472,15 @@ export function rewriteMistralChatCompletionBody(
         content: "",
       },
     );
+    // Mistral Large 4 re-thinks and overrides prefills at medium/high effort; force low for prefilled turns.
+    if (
+      modelName &&
+      (modelName.toLowerCase().includes("mistral-large-4") ||
+        modelName.toLowerCase() === "mistral-large-latest")
+    ) {
+      payload.reasoning_effort = "low";
+    }
+    injectedPrefill = prefill;
     modified = true;
 
     updateVibeCustomThreadState(threadId, {
@@ -475,13 +491,15 @@ export function rewriteMistralChatCompletionBody(
   }
 
   if (!modified) {
-    return { body: rawBody, modified: false };
+    return { body: rawBody, modified: false, injectedPrefill: null, modelName };
   }
 
   payload.messages = nextMessages;
   return {
     body: Buffer.from(JSON.stringify(payload), "utf8"),
     modified: true,
+    injectedPrefill,
+    modelName,
   };
 }
 
@@ -523,10 +541,13 @@ function handleProxyRequest(
   });
   req.on("end", () => {
     const rawBody = chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0);
-    const body =
+    const rewritten =
       isChatCompletions && rawBody.length > 0
-        ? rewriteMistralChatCompletionBody(rawBody, threadId).body
-        : rawBody;
+        ? rewriteMistralChatCompletionBody(rawBody, threadId)
+        : { body: rawBody, modified: false, injectedPrefill: null, modelName: null };
+    const body = rewritten.body;
+    const injectedPrefill = rewritten.injectedPrefill;
+    const fallbackModelName = rewritten.modelName ?? "mistral-large-4-0";
 
     const headers: Record<string, string | string[]> = {};
     for (const [key, value] of Object.entries(req.headers)) {
@@ -577,7 +598,141 @@ function handleProxyRequest(
           resHeaders[key] = value;
         }
         resHeaders.connection = "close";
-        res.writeHead(upstreamRes.statusCode ?? 502, resHeaders);
+        const statusCode = upstreamRes.statusCode ?? 502;
+        const contentType = String(upstreamRes.headers["content-type"] ?? "").toLowerCase();
+
+        // Echo the prefilled thought back into the Mistral stream so vibe-acp emits a real
+        // agent_thought_chunk and T3 renders the native Thought block (and history keeps it).
+        if (statusCode === 200 && injectedPrefill && contentType.includes("text/event-stream")) {
+          res.writeHead(statusCode, resHeaders);
+          let injected = false;
+          let pendingBuf = "";
+          const buildSyntheticThinkingChunk = (
+            id: string,
+            created: number,
+            model: string,
+            includeRole: boolean,
+          ) =>
+            `data: ${JSON.stringify({
+              id,
+              object: "chat.completion.chunk",
+              created,
+              model,
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    ...(includeRole ? { role: "assistant" } : {}),
+                    content: [
+                      {
+                        type: "thinking",
+                        thinking: [{ type: "text", text: `${injectedPrefill}\n\n` }],
+                      },
+                    ],
+                  },
+                  finish_reason: null,
+                },
+              ],
+            })}\n\n`;
+
+          upstreamRes.on("data", (chunk: Buffer) => {
+            if (injected) {
+              res.write(chunk);
+              return;
+            }
+            pendingBuf += chunk.toString("utf8");
+            const sepIdx = pendingBuf.indexOf("\n\n");
+            if (sepIdx < 0) {
+              return;
+            }
+            const firstEvent = pendingBuf.slice(0, sepIdx + 2);
+            const rest = pendingBuf.slice(sepIdx + 2);
+            pendingBuf = "";
+            injected = true;
+
+            let id = `prefill-${Date.now()}`;
+            let created = Math.floor(Date.now() / 1000);
+            let model = fallbackModelName;
+            let firstHasContent = false;
+            const dataLine = firstEvent
+              .split(/\r?\n/)
+              .find((line) => line.startsWith("data: {"));
+            if (dataLine) {
+              try {
+                const parsed = JSON.parse(dataLine.slice(6)) as {
+                  id?: string;
+                  created?: number;
+                  model?: string;
+                  choices?: Array<{ delta?: { content?: unknown } }>;
+                };
+                if (typeof parsed.id === "string") id = parsed.id;
+                if (typeof parsed.created === "number") created = parsed.created;
+                if (typeof parsed.model === "string") model = parsed.model;
+                const c = parsed.choices?.[0]?.delta?.content;
+                firstHasContent =
+                  (typeof c === "string" && c.length > 0) || (Array.isArray(c) && c.length > 0);
+              } catch {
+                // Keep defaults
+              }
+            }
+
+            if (firstHasContent) {
+              res.write(buildSyntheticThinkingChunk(id, created, model, true));
+              res.write(firstEvent);
+            } else {
+              res.write(firstEvent);
+              res.write(buildSyntheticThinkingChunk(id, created, model, false));
+            }
+            if (rest.length > 0) {
+              res.write(rest);
+            }
+          });
+          upstreamRes.on("end", () => {
+            if (!injected && pendingBuf.length > 0) {
+              res.write(pendingBuf);
+            }
+            res.end();
+          });
+          upstreamRes.on("error", () => {
+            res.end();
+          });
+          return;
+        }
+
+        if (statusCode === 200 && injectedPrefill && contentType.includes("application/json")) {
+          const resChunks: Buffer[] = [];
+          upstreamRes.on("data", (chunk: Buffer) => resChunks.push(chunk));
+          upstreamRes.on("end", () => {
+            const rawRes = Buffer.concat(resChunks);
+            let outRes = rawRes;
+            try {
+              const parsed = JSON.parse(rawRes.toString("utf8")) as {
+                choices?: Array<{ message?: { content?: unknown } }>;
+              };
+              const msg = parsed.choices?.[0]?.message;
+              if (msg) {
+                const thinkingChunk = {
+                  type: "thinking",
+                  thinking: [{ type: "text", text: injectedPrefill }],
+                };
+                if (typeof msg.content === "string") {
+                  msg.content = [thinkingChunk, { type: "text", text: msg.content }];
+                } else if (Array.isArray(msg.content)) {
+                  msg.content = [thinkingChunk, ...msg.content];
+                }
+                outRes = Buffer.from(JSON.stringify(parsed), "utf8");
+              }
+            } catch {
+              // Return original body on parse error
+            }
+            resHeaders["content-length"] = String(outRes.length);
+            res.writeHead(statusCode, resHeaders);
+            res.end(outRes);
+          });
+          return;
+        }
+
+        res.writeHead(statusCode, resHeaders);
         upstreamRes.pipe(res);
       },
     );

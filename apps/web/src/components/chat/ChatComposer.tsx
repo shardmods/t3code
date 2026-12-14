@@ -4615,6 +4615,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               selectedModel={selectedModel}
               currentEffort={vibeCurrentEffort}
               onSwitchEffortLow={switchVibeEffortLow}
+              composerCollapsedMobile={isComposerCollapsedMobile}
             />
           ) : null}
           <ReadAloudBar />
