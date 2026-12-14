@@ -21,8 +21,14 @@ import {
   isMistralLarge4Model,
   useVibeCustomStore,
   type VibeCustomProfile,
+  type VibeNativePrefixModel,
   type VibePrefillUiOption,
 } from "./vibeCustomStore";
+
+const NATIVE_PREFIX_MODELS: ReadonlyArray<{ id: VibeNativePrefixModel; label: string }> = [
+  { id: "mistral-medium-latest", label: "Medium 3.5" },
+  { id: "deepseek-v4-1-flash-1017", label: "DeepSeek V4.1" },
+];
 
 const KNOWN_VIBE_TOOLS: ReadonlyArray<string> = [
   "bash",
@@ -84,8 +90,11 @@ function PrefillEditorBody(props: {
   const hasAnyPrefill =
     threadState.reasoningPrefill.trim().length > 0 ||
     (threadState.replyPrefill ?? "").trim().length > 0;
+  const nativePrefixOn = Boolean(threadState.nativePrefixEnabled);
+  const nativePrefixModel = threadState.nativePrefixModel ?? "mistral-medium-latest";
   const normalizedEffort = (currentEffort ?? "").toLowerCase();
   const showLowEffortNudge =
+    !nativePrefixOn &&
     isMistralLarge4Model(selectedModel) &&
     hasAnyPrefill &&
     normalizedEffort !== "" &&
@@ -223,9 +232,71 @@ function PrefillEditorBody(props: {
               { debounceMs: 180 },
             )
           }
-          placeholder='optional, e.g. "Actually yes, " (forces immediate writing)'
+          placeholder='optional, e.g. "Actually yes, "'
           className="h-7 min-w-0 flex-1 rounded-md border border-border/60 bg-background/50 px-2 text-xs text-foreground placeholder:text-muted-foreground/70 focus:border-primary/60 focus:outline-none"
         />
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={nativePrefixOn}
+            onClick={() =>
+              patchThreadState(threadId, {
+                nativePrefixEnabled: !nativePrefixOn,
+              })
+            }
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-medium transition-colors",
+              nativePrefixOn
+                ? "border-primary/50 bg-primary/15 text-primary"
+                : "border-border/70 bg-background/50 text-muted-foreground hover:text-foreground",
+            )}
+            title="Use real token-level Mistral prefix: true by routing prefilled turns to Medium 3.5 or DeepSeek V4.1"
+          >
+            <span
+              className={cn(
+                "size-1.5 rounded-full",
+                nativePrefixOn ? "bg-primary" : "bg-muted-foreground/50",
+              )}
+            />
+            Native prefix: {nativePrefixOn ? "On" : "Off"}
+          </button>
+
+          {nativePrefixOn ? (
+            <div
+              className="inline-flex items-center rounded-md border border-border/70 bg-background/60 p-0.5 text-[11px]"
+              role="group"
+              aria-label="Native prefix model"
+            >
+              {NATIVE_PREFIX_MODELS.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() =>
+                    patchThreadState(threadId, {
+                      nativePrefixModel: m.id,
+                    })
+                  }
+                  className={cn(
+                    "rounded px-2 py-0.5 transition-colors",
+                    nativePrefixModel === m.id
+                      ? "bg-primary/15 font-medium text-primary"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <span className="text-muted-foreground">
+              Normal model (tool workaround on Large 4)
+            </span>
+          )}
+        </div>
       </div>
 
       {showLowEffortNudge ? (

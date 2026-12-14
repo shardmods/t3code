@@ -7,6 +7,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 export type VibePrefillUiOption = "drawer" | "popover" | "inline";
+export type VibeNativePrefixModel = "mistral-medium-latest" | "deepseek-v4-1-flash-1017";
 
 export interface VibeCustomProfile {
   readonly name: string;
@@ -23,6 +24,8 @@ export interface VibeCustomThreadState {
   readonly reasoningPrefill: string;
   readonly replyPrefill: string;
   readonly reasoningPrefillPinned: boolean;
+  readonly nativePrefixEnabled: boolean;
+  readonly nativePrefixModel: VibeNativePrefixModel;
   readonly uiOption: VibePrefillUiOption;
   readonly lastInjectedPrefill: string | null;
   readonly lastInjectedAt: number | null;
@@ -39,12 +42,18 @@ const DEFAULT_THREAD_STATE: VibeCustomThreadState = {
   reasoningPrefill: "",
   replyPrefill: "",
   reasoningPrefillPinned: false,
+  nativePrefixEnabled: false,
+  nativePrefixModel: "mistral-medium-latest",
   uiOption: "drawer",
   lastInjectedPrefill: null,
   lastInjectedAt: null,
 };
 
 const VALID_UI_OPTIONS = new Set<VibePrefillUiOption>(["drawer", "popover", "inline"]);
+const VALID_NATIVE_PREFIX_MODELS = new Set<VibeNativePrefixModel>([
+  "mistral-medium-latest",
+  "deepseek-v4-1-flash-1017",
+]);
 const PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]*$/;
 const RESERVED_PROFILE_NAMES = new Set(["list", "custom", "default"]);
 
@@ -275,6 +284,11 @@ function normalizeThreadState(
     reasoningPrefill: typeof raw.reasoningPrefill === "string" ? raw.reasoningPrefill : "",
     replyPrefill: typeof raw.replyPrefill === "string" ? raw.replyPrefill : "",
     reasoningPrefillPinned: Boolean(raw.reasoningPrefillPinned),
+    nativePrefixEnabled: Boolean(raw.nativePrefixEnabled),
+    nativePrefixModel:
+      raw.nativePrefixModel && VALID_NATIVE_PREFIX_MODELS.has(raw.nativePrefixModel)
+        ? raw.nativePrefixModel
+        : "mistral-medium-latest",
     uiOption:
       raw.uiOption && VALID_UI_OPTIONS.has(raw.uiOption) ? raw.uiOption : fallbackUiOption,
     lastInjectedPrefill:
@@ -373,6 +387,8 @@ export function rewriteMistralChatCompletionBody(
   modified: boolean;
   injectedPrefill: string | null;
   injectedReplyPrefill: string | null;
+  echoPrefillThinking: boolean;
+  echoReplyPrefill: boolean;
   modelName: string | null;
 } {
   let payload: Record<string, unknown>;
@@ -384,11 +400,13 @@ export function rewriteMistralChatCompletionBody(
       modified: false,
       injectedPrefill: null,
       injectedReplyPrefill: null,
+      echoPrefillThinking: false,
+      echoReplyPrefill: false,
       modelName: null,
     };
   }
 
-  const modelName = typeof payload.model === "string" ? payload.model : null;
+  let modelName = typeof payload.model === "string" ? payload.model : null;
   const messages = payload.messages;
   if (!Array.isArray(messages)) {
     return {
@@ -396,6 +414,8 @@ export function rewriteMistralChatCompletionBody(
       modified: false,
       injectedPrefill: null,
       injectedReplyPrefill: null,
+      echoPrefillThinking: false,
+      echoReplyPrefill: false,
       modelName,
     };
   }
@@ -412,6 +432,8 @@ export function rewriteMistralChatCompletionBody(
       modified: false,
       injectedPrefill: null,
       injectedReplyPrefill: null,
+      echoPrefillThinking: false,
+      echoReplyPrefill: false,
       modelName,
     };
   }
@@ -462,7 +484,8 @@ export function rewriteMistralChatCompletionBody(
   }
 
   // 2. Reasoning + optional reply-opener prefill injection
-  // Works on Mistral Large 4 via synthetic think tool-call roundtrip (args="{}" avoids injection flags).
+  // - Native prefix ON: routes to mistral-medium-latest or deepseek-v4-1-flash-1017 with real prefix: true
+  // - Native prefix OFF: stays on normal model (synthetic think tool-call workaround for Mistral Large 4)
   const prefill = state.reasoningPrefill.trim();
   const replyPrefill = state.replyPrefill.trim().length > 0 ? state.replyPrefill : "";
   const lastMsg = nextMessages.length > 0 ? nextMessages[nextMessages.length - 1] : null;
@@ -470,9 +493,10 @@ export function rewriteMistralChatCompletionBody(
     lastMsg && typeof lastMsg === "object" ? (lastMsg as Record<string, unknown>).role : null;
   let injectedPrefill: string | null = null;
   let injectedReplyPrefill: string | null = null;
+  let echoPrefillThinking = false;
+  let echoReplyPrefill = false;
 
   if ((prefill.length > 0 || replyPrefill.length > 0) && lastRole === "user") {
-    const syntheticCallId = `pre${NodeCrypto.randomBytes(3).toString("hex")}`;
     const assistantContent: Array<Record<string, unknown>> = [];
     if (prefill.length > 0) {
       assistantContent.push({
@@ -486,35 +510,81 @@ export function rewriteMistralChatCompletionBody(
         text: replyPrefill,
       });
     }
-    nextMessages.push(
-      {
+
+    if (state.nativePrefixEnabled) {
+      const targetModel = state.nativePrefixModel;
+      payload.model = targetModel;
+      modelName = targetModel;
+
+      // Remap reasoning_effort to values supported by the target native-prefix model.
+      if (targetModel === "mistral-medium-latest") {
+        payload.reasoning_effort = prefill.length > 0 ? "high" : "none";
+      } else if (targetModel === "deepseek-v4-1-flash-1017") {
+        const curEffort = typeof payload.reasoning_effort === "string" ? payload.reasoning_effort : "";
+        if (prefill.length > 0) {
+          payload.reasoning_effort = curEffort === "max" ? "max" : "high";
+        } else if (curEffort === "medium") {
+          payload.reasoning_effort = "low";
+        }
+      }
+
+      // Use real native Mistral `prefix: true` (no tool boundary).
+      // For text-only on mistral-medium-latest or deepseek, send string content when no thinking chunk.
+      const nativeContent =
+        prefill.length === 0 && replyPrefill.length > 0 ? replyPrefill : assistantContent;
+      nextMessages.push({
         role: "assistant",
-        content: assistantContent,
-        tool_calls: [
-          {
-            id: syntheticCallId,
-            type: "function",
-            function: { name: "think", arguments: "{}" },
-          },
-        ],
-      },
-      {
-        role: "tool",
-        tool_call_id: syntheticCallId,
-        name: "think",
-        content: "",
-      },
-    );
-    // Mistral Large 4 re-thinks and overrides prefills at medium/high effort; force low for prefilled turns.
-    if (
-      modelName &&
-      (modelName.toLowerCase().includes("mistral-large-4") ||
-        modelName.toLowerCase() === "mistral-large-latest")
-    ) {
-      payload.reasoning_effort = "low";
+        content: nativeContent,
+        prefix: true,
+      });
+
+      injectedPrefill = prefill.length > 0 ? prefill : null;
+      injectedReplyPrefill = replyPrefill.length > 0 ? replyPrefill : null;
+      // Mistral Medium echoes thinking chunks (and string-only prefixes) itself in SSE,
+      // but does NOT echo the text chunk when paired with a thinking chunk.
+      // DeepSeek does NOT echo either thinking or text chunks in SSE.
+      if (targetModel === "mistral-medium-latest") {
+        echoPrefillThinking = false;
+        echoReplyPrefill = prefill.length > 0 && replyPrefill.length > 0;
+      } else {
+        echoPrefillThinking = prefill.length > 0;
+        echoReplyPrefill = replyPrefill.length > 0;
+      }
+    } else {
+      const syntheticCallId = `pre${NodeCrypto.randomBytes(3).toString("hex")}`;
+      nextMessages.push(
+        {
+          role: "assistant",
+          content: assistantContent,
+          tool_calls: [
+            {
+              id: syntheticCallId,
+              type: "function",
+              function: { name: "think", arguments: "{}" },
+            },
+          ],
+        },
+        {
+          role: "tool",
+          tool_call_id: syntheticCallId,
+          name: "think",
+          content: "",
+        },
+      );
+      // Mistral Large 4 re-thinks and overrides prefills at medium/high effort; force low for prefilled turns.
+      if (
+        modelName &&
+        (modelName.toLowerCase().includes("mistral-large-4") ||
+          modelName.toLowerCase() === "mistral-large-latest")
+      ) {
+        payload.reasoning_effort = "low";
+      }
+      injectedPrefill = prefill.length > 0 ? prefill : null;
+      injectedReplyPrefill = replyPrefill.length > 0 ? replyPrefill : null;
+      echoPrefillThinking = injectedPrefill !== null;
+      echoReplyPrefill = injectedReplyPrefill !== null;
     }
-    injectedPrefill = prefill.length > 0 ? prefill : null;
-    injectedReplyPrefill = replyPrefill.length > 0 ? replyPrefill : null;
+
     modified = true;
 
     updateVibeCustomThreadState(threadId, {
@@ -530,6 +600,8 @@ export function rewriteMistralChatCompletionBody(
       modified: false,
       injectedPrefill: null,
       injectedReplyPrefill: null,
+      echoPrefillThinking: false,
+      echoReplyPrefill: false,
       modelName,
     };
   }
@@ -540,6 +612,8 @@ export function rewriteMistralChatCompletionBody(
     modified: true,
     injectedPrefill,
     injectedReplyPrefill,
+    echoPrefillThinking,
+    echoReplyPrefill,
     modelName,
   };
 }
@@ -590,11 +664,13 @@ function handleProxyRequest(
             modified: false,
             injectedPrefill: null,
             injectedReplyPrefill: null,
+            echoPrefillThinking: false,
+            echoReplyPrefill: false,
             modelName: null,
           };
     const body = rewritten.body;
-    const injectedPrefill = rewritten.injectedPrefill;
-    const injectedReplyPrefill = rewritten.injectedReplyPrefill;
+    const injectedPrefill = rewritten.echoPrefillThinking ? rewritten.injectedPrefill : null;
+    const injectedReplyPrefill = rewritten.echoReplyPrefill ? rewritten.injectedReplyPrefill : null;
     const hasStreamEcho = Boolean(injectedPrefill || injectedReplyPrefill);
     const fallbackModelName = rewritten.modelName ?? "mistral-large-4-0";
 

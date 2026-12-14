@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
 export type VibePrefillUiOption = "drawer" | "popover" | "inline";
+export type VibeNativePrefixModel = "mistral-medium-latest" | "deepseek-v4-1-flash-1017";
 
 export interface VibeCustomProfile {
   readonly name: string;
@@ -17,6 +18,8 @@ export interface VibeCustomThreadState {
   readonly reasoningPrefill: string;
   readonly replyPrefill: string;
   readonly reasoningPrefillPinned: boolean;
+  readonly nativePrefixEnabled: boolean;
+  readonly nativePrefixModel: VibeNativePrefixModel;
   readonly uiOption: VibePrefillUiOption;
   readonly lastInjectedPrefill: string | null;
   readonly lastInjectedAt: number | null;
@@ -28,6 +31,8 @@ export const EMPTY_VIBE_CUSTOM_THREAD_STATE: VibeCustomThreadState = {
   reasoningPrefill: "",
   replyPrefill: "",
   reasoningPrefillPinned: false,
+  nativePrefixEnabled: false,
+  nativePrefixModel: "mistral-medium-latest",
   uiOption: "drawer",
   lastInjectedPrefill: null,
   lastInjectedAt: null,
