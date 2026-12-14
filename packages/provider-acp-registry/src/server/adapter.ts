@@ -18,6 +18,7 @@ import {
   makeCopilotSubagentRouting,
 } from "./copilotAcp.ts";
 import { prefersHttpMcpTransport } from "./mcpTransport.ts";
+import { prepareVibeCustomRuntimeEnv } from "./vibeCustomProxy.ts";
 import { defaultInstanceIdForDriver, ProviderDriverKind } from "@t3tools/contracts";
 import { readCustomModelEntries } from "@t3tools/shared/model";
 import type { AcpRegistrySettings } from "../settings.ts";
@@ -199,6 +200,7 @@ export function acpRegistryPromptFailure(agentId: string, cause: unknown) {
 function makeAcpRegistryRuntime(
   options: AcpRegistryAdapterV2Options,
   catalog: AcpRegistrySupport.AcpRegistryCatalog["Service"],
+  isVibe = false,
 ) {
   return (
     input: AcpAdapterV2RuntimeInput,
@@ -208,7 +210,7 @@ function makeAcpRegistryRuntime(
     ChildProcessSpawner.ChildProcessSpawner | SecureRandom.SecureRandom | Scope.Scope
   > =>
     Effect.gen(function* () {
-      const { processEnvironment, ...runtimeInput } = input;
+      const { processEnvironment, threadId, ...runtimeInput } = input;
       const resolved = yield* catalog
         .resolve(options.settings, input.cwd, options.environment)
         .pipe(
@@ -220,15 +222,29 @@ function makeAcpRegistryRuntime(
               }),
           ),
         );
+      let mergedEnv: NodeJS.ProcessEnv | undefined =
+        processEnvironment === undefined
+          ? resolved.spawn.env
+          : { ...resolved.spawn.env, ...processEnvironment };
+      if (isVibe && threadId) {
+        mergedEnv = yield* Effect.tryPromise({
+          try: () => prepareVibeCustomRuntimeEnv(threadId, mergedEnv ?? process.env),
+          catch: (cause) =>
+            new EffectAcpErrors.AcpSpawnError({
+              command: options.settings.agentId || ACP_REGISTRY_PROVIDER,
+              cause,
+            }),
+        });
+      }
       const context = yield* Layer.build(
         AcpSessionRuntime.layer({
           ...runtimeInput,
           spawn:
-            processEnvironment === undefined
+            mergedEnv === undefined
               ? resolved.spawn
               : {
                   ...resolved.spawn,
-                  env: { ...resolved.spawn.env, ...processEnvironment },
+                  env: mergedEnv,
                 },
           ...(options.settings.authMethodId ? { authMethodId: options.settings.authMethodId } : {}),
           customModels: readCustomModelEntries(options.settings.customModels).map(
@@ -420,7 +436,7 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
           alwaysSetModel: true,
         }),
     mcpOverHttp: useHttpMcpServers,
-    makeRuntime: options.makeRuntime ?? makeAcpRegistryRuntime(runtimeOptions, catalog),
+    makeRuntime: options.makeRuntime ?? makeAcpRegistryRuntime(runtimeOptions, catalog, isVibe),
     ...(runtimeCoordinator === undefined
       ? {}
       : {

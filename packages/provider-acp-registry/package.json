@@ -26,6 +26,10 @@
     "./server/AcpRegistryRuntimeCoordinator": {
       "types": "./src/server/AcpRegistryRuntimeCoordinator.ts",
       "import": "./src/server/AcpRegistryRuntimeCoordinator.ts"
+    },
+    "./server/vibeCustomProxy": {
+      "types": "./src/server/vibeCustomProxy.ts",
+      "import": "./src/server/vibeCustomProxy.ts"
     }
   },
   "scripts": {

@@ -1,0 +1,727 @@
+// oxlint-disable effecttsgo/node-builtin-import -- hosts a local Node HTTP proxy for Mistral Vibe ACP sessions and reads ~/.vibe-custom profiles synchronously
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
+import * as NodeHttps from "node:https";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+export type VibePrefillUiOption = "drawer" | "popover" | "inline";
+
+export interface VibeCustomProfile {
+  readonly name: string;
+  readonly prompt: string;
+  readonly promptFile: string | null;
+  readonly tools: ReadonlyArray<string>;
+  readonly model: string;
+  readonly promptPreview: string;
+}
+
+export interface VibeCustomThreadState {
+  readonly profileName: string | null;
+  readonly systemPromptOverride: string | null;
+  readonly reasoningPrefill: string;
+  readonly reasoningPrefillPinned: boolean;
+  readonly uiOption: VibePrefillUiOption;
+  readonly lastInjectedPrefill: string | null;
+  readonly lastInjectedAt: number | null;
+}
+
+interface PersistedVibeCustomStore {
+  uiOption: VibePrefillUiOption;
+  threads: Record<string, VibeCustomThreadState>;
+}
+
+const DEFAULT_THREAD_STATE: VibeCustomThreadState = {
+  profileName: null,
+  systemPromptOverride: null,
+  reasoningPrefill: "",
+  reasoningPrefillPinned: false,
+  uiOption: "drawer",
+  lastInjectedPrefill: null,
+  lastInjectedAt: null,
+};
+
+const VALID_UI_OPTIONS = new Set<VibePrefillUiOption>(["drawer", "popover", "inline"]);
+const PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]*$/;
+const RESERVED_PROFILE_NAMES = new Set(["list", "custom", "default"]);
+
+const SHARED_VIBE_ENTRIES = [
+  ".env",
+  "auth_mechanism.json",
+  "oidc_tokens.json",
+  "mcp_oauth_tokens.json",
+  "trusted_folders.toml",
+  "logs",
+  "plugin-data",
+  "skills-registry-cache",
+  "model_catalog_cache.json",
+  "whoami_cache.json",
+  "connector_bootstrap_cache.json",
+  "managed_config_cache.json",
+  "experiment_eval_cache.json",
+  "experiment_held_eval_cache.json",
+  "local_projects.toml",
+  "projects.toml",
+  "vibehistory",
+  "cache.toml",
+] as const;
+
+function vibeCustomProfilesDir(): string {
+  const root =
+    process.env.VIBE_CUSTOM_HOME?.trim() || NodePath.join(NodeOS.homedir(), ".vibe-custom");
+  return NodePath.join(root, "profiles");
+}
+
+function t3UserdataDir(): string {
+  const base = process.env.T3CODE_HOME?.trim() || NodePath.join(NodeOS.homedir(), ".t3");
+  return NodePath.join(base, "userdata");
+}
+
+function stateFilePath(): string {
+  return NodePath.join(t3UserdataDir(), "vibe-custom-state.json");
+}
+
+function expandHome(inputPath: string): string {
+  if (inputPath === "~") return NodeOS.homedir();
+  if (inputPath.startsWith("~/")) {
+    return NodePath.join(NodeOS.homedir(), inputPath.slice(2));
+  }
+  return inputPath;
+}
+
+function readProfilePrompt(raw: Record<string, unknown>): {
+  prompt: string;
+  promptFile: string | null;
+} {
+  const promptFile =
+    typeof raw.prompt_file === "string" && raw.prompt_file.trim().length > 0
+      ? raw.prompt_file.trim()
+      : null;
+  if (promptFile) {
+    try {
+      const content = NodeFS.readFileSync(expandHome(promptFile), "utf8");
+      return { prompt: content, promptFile };
+    } catch {
+      return {
+        prompt: typeof raw.prompt === "string" ? raw.prompt : "",
+        promptFile,
+      };
+    }
+  }
+  return {
+    prompt: typeof raw.prompt === "string" ? raw.prompt : "",
+    promptFile: null,
+  };
+}
+
+export function listVibeCustomProfiles(): ReadonlyArray<VibeCustomProfile> {
+  const dir = vibeCustomProfilesDir();
+  let entries: NodeFS.Dirent[];
+  try {
+    entries = NodeFS.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const profiles: VibeCustomProfile[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const profileJsonPath = NodePath.join(dir, entry.name, "profile.json");
+    if (!NodeFS.existsSync(profileJsonPath)) continue;
+    try {
+      const raw = JSON.parse(NodeFS.readFileSync(profileJsonPath, "utf8")) as Record<
+        string,
+        unknown
+      >;
+      const { prompt, promptFile } = readProfilePrompt(raw);
+      const tools = Array.isArray(raw.tools)
+        ? raw.tools.filter((item): item is string => typeof item === "string")
+        : [];
+      const model = typeof raw.model === "string" ? raw.model : "";
+      const compactPreview = prompt.replace(/\s+/g, " ").trim();
+      profiles.push({
+        name: entry.name,
+        prompt,
+        promptFile,
+        tools,
+        model,
+        promptPreview:
+          compactPreview.length > 140 ? `${compactPreview.slice(0, 140)}…` : compactPreview,
+      });
+    } catch {
+      // Skip malformed profiles
+    }
+  }
+  profiles.sort((a, b) => a.name.localeCompare(b.name));
+  return profiles;
+}
+
+export function getVibeCustomProfile(name: string): VibeCustomProfile | null {
+  const safeName = name.trim();
+  if (!safeName || safeName.includes("/") || safeName.includes("\\") || safeName.includes("..")) {
+    return null;
+  }
+  const profileJsonPath = NodePath.join(vibeCustomProfilesDir(), safeName, "profile.json");
+  if (!NodeFS.existsSync(profileJsonPath)) return null;
+  try {
+    const raw = JSON.parse(NodeFS.readFileSync(profileJsonPath, "utf8")) as Record<string, unknown>;
+    const { prompt, promptFile } = readProfilePrompt(raw);
+    const tools = Array.isArray(raw.tools)
+      ? raw.tools.filter((item): item is string => typeof item === "string")
+      : [];
+    const model = typeof raw.model === "string" ? raw.model : "";
+    const compactPreview = prompt.replace(/\s+/g, " ").trim();
+    return {
+      name: safeName,
+      prompt,
+      promptFile,
+      tools,
+      model,
+      promptPreview:
+        compactPreview.length > 140 ? `${compactPreview.slice(0, 140)}…` : compactPreview,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveVibeCustomProfile(input: {
+  readonly name: string;
+  readonly prompt: string;
+  readonly tools?: ReadonlyArray<string>;
+  readonly model?: string;
+}): VibeCustomProfile {
+  const name = input.name.trim().toLowerCase();
+  if (!PROFILE_NAME_RE.test(name) || RESERVED_PROFILE_NAMES.has(name)) {
+    throw new Error("Invalid profile name. Use lowercase letters, digits, - or _.");
+  }
+  const dir = NodePath.join(vibeCustomProfilesDir(), name);
+  NodeFS.mkdirSync(dir, { recursive: true });
+  const profileJsonPath = NodePath.join(dir, "profile.json");
+  let existing: Record<string, unknown> = {};
+  if (NodeFS.existsSync(profileJsonPath)) {
+    try {
+      existing = JSON.parse(NodeFS.readFileSync(profileJsonPath, "utf8")) as Record<
+        string,
+        unknown
+      >;
+    } catch {
+      existing = {};
+    }
+  }
+  const next: Record<string, unknown> = {
+    ...existing,
+    prompt: input.prompt,
+    tools: input.tools ?? (Array.isArray(existing.tools) ? existing.tools : ["bash"]),
+    model: input.model ?? (typeof existing.model === "string" ? existing.model : ""),
+  };
+  delete next.prompt_file;
+  NodeFS.writeFileSync(profileJsonPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+  return getVibeCustomProfile(name)!;
+}
+
+let cachedStore: PersistedVibeCustomStore | null = null;
+
+function loadStore(): PersistedVibeCustomStore {
+  if (cachedStore) return cachedStore;
+  const file = stateFilePath();
+  try {
+    const parsed = JSON.parse(NodeFS.readFileSync(file, "utf8")) as Partial<PersistedVibeCustomStore>;
+    const uiOption =
+      parsed.uiOption && VALID_UI_OPTIONS.has(parsed.uiOption) ? parsed.uiOption : "drawer";
+    const threads: Record<string, VibeCustomThreadState> = {};
+    if (parsed.threads && typeof parsed.threads === "object") {
+      for (const [key, value] of Object.entries(parsed.threads)) {
+        if (!value || typeof value !== "object") continue;
+        threads[key] = normalizeThreadState(value, uiOption);
+      }
+    }
+    cachedStore = { uiOption, threads };
+    return cachedStore;
+  } catch {
+    cachedStore = { uiOption: "drawer", threads: {} };
+    return cachedStore;
+  }
+}
+
+function saveStore(): void {
+  if (!cachedStore) return;
+  const file = stateFilePath();
+  try {
+    NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    NodeFS.writeFileSync(tmp, `${JSON.stringify(cachedStore, null, 2)}\n`, "utf8");
+    NodeFS.renameSync(tmp, file);
+  } catch {
+    // Non-fatal persistence failure
+  }
+}
+
+function normalizeThreadState(
+  raw: Partial<VibeCustomThreadState>,
+  fallbackUiOption: VibePrefillUiOption,
+): VibeCustomThreadState {
+  return {
+    profileName:
+      typeof raw.profileName === "string" && raw.profileName.trim().length > 0
+        ? raw.profileName.trim()
+        : null,
+    systemPromptOverride:
+      typeof raw.systemPromptOverride === "string" && raw.systemPromptOverride.trim().length > 0
+        ? raw.systemPromptOverride
+        : null,
+    reasoningPrefill: typeof raw.reasoningPrefill === "string" ? raw.reasoningPrefill : "",
+    reasoningPrefillPinned: Boolean(raw.reasoningPrefillPinned),
+    uiOption:
+      raw.uiOption && VALID_UI_OPTIONS.has(raw.uiOption) ? raw.uiOption : fallbackUiOption,
+    lastInjectedPrefill:
+      typeof raw.lastInjectedPrefill === "string" && raw.lastInjectedPrefill.length > 0
+        ? raw.lastInjectedPrefill
+        : null,
+    lastInjectedAt: typeof raw.lastInjectedAt === "number" ? raw.lastInjectedAt : null,
+  };
+}
+
+export function getVibeCustomGlobalUiOption(): VibePrefillUiOption {
+  return loadStore().uiOption;
+}
+
+export function getVibeCustomThreadState(threadId: string): VibeCustomThreadState {
+  const store = loadStore();
+  const existing = store.threads[threadId];
+  if (existing) {
+    return { ...existing, uiOption: store.uiOption };
+  }
+  return { ...DEFAULT_THREAD_STATE, uiOption: store.uiOption };
+}
+
+export function updateVibeCustomThreadState(
+  threadId: string,
+  patch: Partial<VibeCustomThreadState>,
+): VibeCustomThreadState {
+  const store = loadStore();
+  if (patch.uiOption && VALID_UI_OPTIONS.has(patch.uiOption)) {
+    store.uiOption = patch.uiOption;
+  }
+  const current = store.threads[threadId] ?? { ...DEFAULT_THREAD_STATE, uiOption: store.uiOption };
+  const next = normalizeThreadState(
+    {
+      ...current,
+      ...patch,
+      uiOption: store.uiOption,
+    },
+    store.uiOption,
+  );
+  store.threads[threadId] = next;
+  saveStore();
+  return next;
+}
+
+export function adoptDraftVibeCustomState(draftKey: string, threadId: string): VibeCustomThreadState {
+  const store = loadStore();
+  const draftState = store.threads[draftKey];
+  if (draftState) {
+    store.threads[threadId] = { ...draftState, uiOption: store.uiOption };
+    delete store.threads[draftKey];
+    saveStore();
+    return store.threads[threadId];
+  }
+  return getVibeCustomThreadState(threadId);
+}
+
+function globMatch(value: string, pattern: string): boolean {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  const regexStr = `^${escaped.replace(/\*/g, ".*").replace(/\?/g, ".")}$`;
+  return new RegExp(regexStr).test(value);
+}
+
+function resolveMistralApiKey(): string | null {
+  if (process.env.MISTRAL_API_KEY?.trim()) {
+    return process.env.MISTRAL_API_KEY.trim();
+  }
+  const envFile = NodePath.join(
+    process.env.VIBE_HOME?.trim() || NodePath.join(NodeOS.homedir(), ".vibe"),
+    ".env",
+  );
+  try {
+    const lines = NodeFS.readFileSync(envFile, "utf8").split(/\r?\n/);
+    for (const line of lines) {
+      const idx = line.indexOf("=");
+      if (idx < 0) continue;
+      const key = line.slice(0, idx).trim().replace(/^export\s+/, "").trim();
+      if (key === "MISTRAL_API_KEY") {
+        return line
+          .slice(idx + 1)
+          .trim()
+          .replace(/^['"]|['"]$/g, "");
+      }
+    }
+  } catch {
+    // Ignore missing .env
+  }
+  return null;
+}
+
+export function rewriteMistralChatCompletionBody(
+  rawBody: Buffer,
+  threadId: string,
+): { body: Buffer; modified: boolean } {
+  let payload: Record<string, unknown>;
+  try {
+    payload = JSON.parse(rawBody.toString("utf8")) as Record<string, unknown>;
+  } catch {
+    return { body: rawBody, modified: false };
+  }
+
+  const messages = payload.messages;
+  if (!Array.isArray(messages)) {
+    return { body: rawBody, modified: false };
+  }
+
+  const metadata =
+    payload.metadata && typeof payload.metadata === "object"
+      ? (payload.metadata as Record<string, unknown>)
+      : null;
+  const callType = typeof metadata?.call_type === "string" ? metadata.call_type : null;
+  // Leave utility calls (titles, compaction) untouched, matching vibe-custom.
+  if (callType !== "main_call" && callType !== "secondary_call" && !("tools" in payload)) {
+    return { body: rawBody, modified: false };
+  }
+
+  const state = getVibeCustomThreadState(threadId);
+  const profile = state.profileName ? getVibeCustomProfile(state.profileName) : null;
+  const effectivePrompt =
+    state.systemPromptOverride !== null && state.systemPromptOverride.trim().length > 0
+      ? state.systemPromptOverride
+      : profile
+        ? profile.prompt
+        : null;
+
+  let modified = false;
+  let nextMessages = messages.slice();
+
+  // 1. System prompt + tool filtering from selected vibe-custom profile (or custom override)
+  if (effectivePrompt !== null) {
+    nextMessages = nextMessages.filter(
+      (msg) => !(msg && typeof msg === "object" && (msg as Record<string, unknown>).role === "system"),
+    );
+    if (effectivePrompt.trim().length > 0) {
+      nextMessages.unshift({ role: "system", content: effectivePrompt });
+    }
+    modified = true;
+  }
+
+  if (profile !== null) {
+    const allow = profile.tools;
+    const rawTools = Array.isArray(payload.tools) ? payload.tools : [];
+    const filteredTools = rawTools.filter((tool) => {
+      if (!tool || typeof tool !== "object") return false;
+      const fn = (tool as Record<string, unknown>).function;
+      const fnName =
+        fn && typeof fn === "object" && typeof (fn as Record<string, unknown>).name === "string"
+          ? ((fn as Record<string, unknown>).name as string)
+          : "";
+      return allow.some((pattern) => globMatch(fnName, pattern));
+    });
+    if (filteredTools.length > 0) {
+      payload.tools = filteredTools;
+    } else {
+      delete payload.tools;
+      delete payload.tool_choice;
+      delete payload.parallel_tool_calls;
+    }
+    modified = true;
+  }
+
+  // 2. Reasoning prefill injection (works on Mistral Large 4 via synthetic think tool-call roundtrip)
+  const prefill = state.reasoningPrefill.trim();
+  const lastMsg = nextMessages.length > 0 ? nextMessages[nextMessages.length - 1] : null;
+  const lastRole =
+    lastMsg && typeof lastMsg === "object" ? (lastMsg as Record<string, unknown>).role : null;
+
+  if (prefill.length > 0 && lastRole === "user") {
+    const syntheticCallId = `pre${NodeCrypto.randomBytes(3).toString("hex")}`;
+    nextMessages.push(
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "thinking",
+            thinking: [{ type: "text", text: prefill }],
+          },
+        ],
+        tool_calls: [
+          {
+            id: syntheticCallId,
+            type: "function",
+            function: { name: "think", arguments: "{}" },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        tool_call_id: syntheticCallId,
+        name: "think",
+        content: "",
+      },
+    );
+    modified = true;
+
+    updateVibeCustomThreadState(threadId, {
+      lastInjectedPrefill: prefill,
+      lastInjectedAt: Date.now(),
+      ...(state.reasoningPrefillPinned ? {} : { reasoningPrefill: "" }),
+    });
+  }
+
+  if (!modified) {
+    return { body: rawBody, modified: false };
+  }
+
+  payload.messages = nextMessages;
+  return {
+    body: Buffer.from(JSON.stringify(payload), "utf8"),
+    modified: true,
+  };
+}
+
+let proxyServer: NodeHttp.Server | null = null;
+let proxyPortPromise: Promise<number> | null = null;
+let proxyPortResolved: number | null = null;
+
+function upstreamBaseUrl(): URL {
+  return new URL(process.env.VIBE_CUSTOM_UPSTREAM?.trim() || "https://api.mistral.ai");
+}
+
+function handleProxyRequest(
+  req: NodeHttp.IncomingMessage,
+  res: NodeHttp.ServerResponse,
+): void {
+  const rawUrl = req.url || "/";
+  // Expected path: /t/<encodedThreadId>/<rest>
+  const match = /^\/t\/([^/]+)(\/.*)?$/.exec(rawUrl);
+  if (!match) {
+    res.writeHead(404, { "content-type": "text/plain" });
+    res.end("Missing thread prefix");
+    return;
+  }
+
+  const threadId = decodeURIComponent(match[1] || "");
+  const forwardPath = match[2] || "/";
+  const upstream = upstreamBaseUrl();
+  const targetUrl = new URL(forwardPath, upstream);
+  const isChatCompletions =
+    req.method === "POST" && targetUrl.pathname.replace(/\/+$/, "").endsWith("/chat/completions");
+
+  const chunks: Buffer[] = [];
+  req.on("data", (chunk: Buffer) => chunks.push(chunk));
+  req.on("error", () => {
+    if (!res.headersSent) {
+      res.writeHead(400, { "content-type": "text/plain" });
+      res.end("Request stream error");
+    }
+  });
+  req.on("end", () => {
+    const rawBody = chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0);
+    const body =
+      isChatCompletions && rawBody.length > 0
+        ? rewriteMistralChatCompletionBody(rawBody, threadId).body
+        : rawBody;
+
+    const headers: Record<string, string | string[]> = {};
+    for (const [key, value] of Object.entries(req.headers)) {
+      if (value === undefined) continue;
+      const lower = key.toLowerCase();
+      if (
+        lower === "host" ||
+        lower === "content-length" ||
+        lower === "accept-encoding" ||
+        lower === "connection" ||
+        lower === "transfer-encoding"
+      ) {
+        continue;
+      }
+      headers[key] = value;
+    }
+
+    if (!headers.authorization && !headers.Authorization) {
+      const fallbackKey = resolveMistralApiKey();
+      if (fallbackKey) {
+        headers.authorization = `Bearer ${fallbackKey}`;
+      }
+    }
+    if (body.length > 0) {
+      headers["content-length"] = String(body.length);
+    }
+
+    const transport = targetUrl.protocol === "http:" ? NodeHttp : NodeHttps;
+    const upstreamReq = transport.request(
+      targetUrl,
+      {
+        method: req.method,
+        headers,
+      },
+      (upstreamRes) => {
+        const resHeaders: Record<string, string | string[]> = {};
+        for (const [key, value] of Object.entries(upstreamRes.headers)) {
+          if (value === undefined) continue;
+          const lower = key.toLowerCase();
+          if (
+            lower === "transfer-encoding" ||
+            lower === "connection" ||
+            lower === "content-length" ||
+            lower === "content-encoding"
+          ) {
+            continue;
+          }
+          resHeaders[key] = value;
+        }
+        resHeaders.connection = "close";
+        res.writeHead(upstreamRes.statusCode ?? 502, resHeaders);
+        upstreamRes.pipe(res);
+      },
+    );
+
+    upstreamReq.on("error", (err) => {
+      if (!res.headersSent) {
+        res.writeHead(502, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: `Vibe custom proxy error: ${err.message}` }));
+      } else {
+        res.end();
+      }
+    });
+
+    if (body.length > 0) {
+      upstreamReq.write(body);
+    }
+    upstreamReq.end();
+  });
+}
+
+export function ensureVibeCustomProxyStarted(): Promise<number> {
+  if (proxyPortResolved !== null) {
+    return Promise.resolve(proxyPortResolved);
+  }
+  if (proxyPortPromise) {
+    return proxyPortPromise;
+  }
+  proxyPortPromise = new Promise<number>((resolve, reject) => {
+    const server = NodeHttp.createServer(handleProxyRequest);
+    server.on("error", (err) => {
+      proxyPortPromise = null;
+      reject(err);
+    });
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      if (!addr || typeof addr === "string") {
+        proxyPortPromise = null;
+        reject(new Error("Failed to bind Vibe custom proxy port"));
+        return;
+      }
+      proxyServer = server;
+      proxyServer.unref();
+      proxyPortResolved = addr.port;
+      resolve(addr.port);
+    });
+  });
+  return proxyPortPromise;
+}
+
+function stripMistralProviderBlocks(tomlContent: string): string {
+  // Remove any [[providers]] table block whose name = "mistral" so our proxy entry wins cleanly.
+  const lines = tomlContent.split(/\r?\n/);
+  const out: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const trimmed = lines[i]!.trim();
+    if (trimmed === "[[providers]]") {
+      let j = i + 1;
+      let isMistral = false;
+      while (j < lines.length) {
+        const nextTrimmed = lines[j]!.trim();
+        if (nextTrimmed.startsWith("[") && !nextTrimmed.startsWith("#")) {
+          break;
+        }
+        if (/^name\s*=\s*["']mistral["']/.test(nextTrimmed)) {
+          isMistral = true;
+        }
+        j++;
+      }
+      if (isMistral) {
+        i = j;
+        continue;
+      }
+    }
+    out.push(lines[i]!);
+    i++;
+  }
+  return out.join("\n").trimEnd();
+}
+
+export async function prepareVibeCustomRuntimeEnv(
+  threadId: string,
+  baseEnv: NodeJS.ProcessEnv,
+): Promise<NodeJS.ProcessEnv> {
+  const port = await ensureVibeCustomProxyStarted();
+  const realVibeHome =
+    baseEnv.VIBE_HOME?.trim() ||
+    process.env.VIBE_HOME?.trim() ||
+    NodePath.join(NodeOS.homedir(), ".vibe");
+
+  const threadHash = NodeCrypto.createHash("sha256").update(threadId).digest("hex").slice(0, 16);
+  const customHome = NodePath.join(t3UserdataDir(), "vibe-custom-homes", threadHash);
+  NodeFS.mkdirSync(customHome, { recursive: true });
+
+  // Symlink shared auth, caches, and logs so sessions & ACP rewind stay 100% shared with ~/.vibe.
+  for (const entry of SHARED_VIBE_ENTRIES) {
+    const src = NodePath.join(realVibeHome, entry);
+    const dst = NodePath.join(customHome, entry);
+    if (entry === "logs" && !NodeFS.existsSync(src)) {
+      try {
+        NodeFS.mkdirSync(src, { recursive: true });
+      } catch {
+        // Ignore if cannot create
+      }
+    }
+    if (!NodeFS.existsSync(src)) continue;
+    try {
+      const existing = NodeFS.lstatSync(dst);
+      if (existing.isSymbolicLink() && NodeFS.readlinkSync(dst) === src) {
+        continue;
+      }
+      NodeFS.rmSync(dst, { recursive: true, force: true });
+    } catch {
+      // Destination does not exist yet
+    }
+    try {
+      NodeFS.symlinkSync(src, dst);
+    } catch {
+      // Ignore symlink race
+    }
+  }
+
+  let baseConfig = "";
+  try {
+    baseConfig = stripMistralProviderBlocks(
+      NodeFS.readFileSync(NodePath.join(realVibeHome, "config.toml"), "utf8"),
+    );
+  } catch {
+    baseConfig = 'active_model = "mistral-large-4-0"';
+  }
+
+  const proxyApiBase = `http://127.0.0.1:${port}/t/${encodeURIComponent(threadId)}/v1`;
+  const generatedConfig = `${baseConfig ? `${baseConfig}\n\n` : ""}# Managed by T3 Code Vibe Custom proxy
+[[providers]]
+name = "mistral"
+api_base = ${JSON.stringify(proxyApiBase)}
+preserve_api_base = true
+api_key_env_var = "MISTRAL_API_KEY"
+backend = "mistral"
+`;
+  NodeFS.writeFileSync(NodePath.join(customHome, "config.toml"), generatedConfig, "utf8");
+
+  return {
+    ...baseEnv,
+    VIBE_HOME: customHome,
+  };
+}

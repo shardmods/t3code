@@ -363,6 +363,12 @@ import {
 } from "./preparingComposerImages";
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
+import {
+  ComposerVibePrefillBanner,
+  ComposerVibePrefillInlineStrip,
+  useEnsureVibeCustomSynced,
+} from "./ComposerVibeCustom";
+import { isMistralVibeSelection, useVibeCustomStore } from "./vibeCustomStore";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
@@ -2863,6 +2869,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       submissionTarget,
       event,
       onSend: (sendEvent) => {
+        if (vibeCustomEnabled && vibeCustomThreadId) {
+          void useVibeCustomStore.getState().flushThreadState(vibeCustomThreadId);
+        }
         providerInputRejectedRef.current = false;
         onSend(
           sendEvent,
@@ -2880,6 +2889,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     });
     setComposerSubmissionError(submission.validationMessage);
     if (!submission.didDispatch) return false;
+    if (vibeCustomEnabled && vibeCustomThreadId) {
+      useVibeCustomStore.getState().consumeOneShotLocalPrefill(vibeCustomThreadId);
+    }
     onTypingGuardSend();
     if (shouldBlurMobileComposerOnSubmit()) {
       blurMobileComposerAfterSend();
@@ -3189,6 +3201,28 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     : composerControlsCollapsed
       ? 0
       : expandedControlsIconOnlyBlockCount;
+  const vibeCustomThreadId = activeThread?.id ?? activeThreadId ?? routeThreadRef?.threadId ?? draftId ?? null;
+  const vibeCustomEnabled = isMistralVibeSelection(selectedInstanceId, selectedModel);
+  useEnsureVibeCustomSynced(vibeCustomThreadId, vibeCustomEnabled);
+  const switchVibeEffortLow = useStableCallback(() => {
+    const existing = composerModelOptions?.[selectedInstanceId] ?? [];
+    const modelRecord = selectedProviderModels.find((item) => item.slug === selectedModel);
+    const reasoningOption = modelRecord?.options?.find(
+      (opt) => opt.type === "select" && (opt.id === "thinking" || opt.id === "reasoningEffort"),
+    );
+    const optionId = reasoningOption?.id ?? "thinking";
+    const nextOptions = [
+      ...existing.filter((opt) => opt.id !== optionId),
+      { id: optionId, value: "low" },
+    ];
+    useComposerDraftStore
+      .getState()
+      .setProviderModelOptions(composerDraftTarget, selectedProvider, nextOptions, {
+        instanceId: selectedInstanceId,
+        model: selectedModel,
+        persistSticky: true,
+      });
+  });
   const composerControls = (
     <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
       <ComposerControlsBar
@@ -3238,6 +3272,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onModelPickerOpenChange={setIsComposerModelPickerOpen}
         modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
         getModelDisabledReason={getModelDisabledReason}
+        vibeCustomThreadId={vibeCustomThreadId}
+        vibeCurrentEffort={selectedPromptEffort}
+        onSwitchVibeEffortLow={switchVibeEffortLow}
       />
     </RuntimeModeLimitsTargetContext>
   );
@@ -4554,6 +4591,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
           <ComposerBannerStack items={shelfItems} />
+          {vibeCustomEnabled && vibeCustomThreadId ? (
+            <ComposerVibePrefillBanner
+              threadId={vibeCustomThreadId}
+              selectedModel={selectedModel}
+              currentEffort={selectedPromptEffort}
+              onSwitchEffortLow={switchVibeEffortLow}
+            />
+          ) : null}
           <ReadAloudBar />
           {showComposerTopDrawer ? (
             <ComposerBanner.Attachment>
@@ -4612,6 +4657,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               composerProviderState.composerSurfaceClassName,
             )}
           >
+            {vibeCustomEnabled && vibeCustomThreadId && !isComposerCollapsedMobile ? (
+              <ComposerVibePrefillInlineStrip
+                threadId={vibeCustomThreadId}
+                selectedModel={selectedModel}
+                currentEffort={selectedPromptEffort}
+                onSwitchEffortLow={switchVibeEffortLow}
+              />
+            ) : null}
             {showCollapsedMobilePromptRow ? (
               <div className="flex items-center justify-between gap-2 px-3 py-2">
                 <button
