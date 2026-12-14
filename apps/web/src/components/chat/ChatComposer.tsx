@@ -3204,16 +3204,33 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const vibeCustomThreadId = activeThread?.id ?? activeThreadId ?? routeThreadRef?.threadId ?? draftId ?? null;
   const vibeCustomEnabled = isMistralVibeSelection(selectedInstanceId, selectedModel);
   useEnsureVibeCustomSynced(vibeCustomThreadId, vibeCustomEnabled);
+  const vibeEffortOptionIds = new Set(["thinking", "reasoningEffort", "effort", "thought_level"]);
+  const vibeModelRecord = selectedProviderModels.find((item) => item.slug === selectedModel);
+  const vibeReasoningDescriptor = vibeModelRecord?.options?.find(
+    (opt) => opt.type === "select" && (opt.role === "reasoning" || vibeEffortOptionIds.has(opt.id)),
+  );
+  const vibeReasoningOptionId = vibeReasoningDescriptor?.id ?? "thinking";
+  const vibeDraftEffortValue = composerModelOptions?.[selectedInstanceId]?.find(
+    (opt) => opt.id === vibeReasoningOptionId || vibeEffortOptionIds.has(opt.id),
+  )?.value;
+  const vibeReportedEffortValue = reportedModelSelection?.options?.find(
+    (opt) => opt.id === vibeReasoningOptionId || vibeEffortOptionIds.has(opt.id),
+  )?.value;
+  const vibeDefaultEffortValue =
+    vibeReasoningDescriptor?.type === "select" ? vibeReasoningDescriptor.default : undefined;
+  const vibeCurrentEffort =
+    typeof vibeDraftEffortValue === "string"
+      ? vibeDraftEffortValue
+      : typeof vibeReportedEffortValue === "string"
+        ? vibeReportedEffortValue
+        : typeof vibeDefaultEffortValue === "string"
+          ? vibeDefaultEffortValue
+          : null;
   const switchVibeEffortLow = useStableCallback(() => {
     const existing = composerModelOptions?.[selectedInstanceId] ?? [];
-    const modelRecord = selectedProviderModels.find((item) => item.slug === selectedModel);
-    const reasoningOption = modelRecord?.options?.find(
-      (opt) => opt.type === "select" && (opt.id === "thinking" || opt.id === "reasoningEffort"),
-    );
-    const optionId = reasoningOption?.id ?? "thinking";
     const nextOptions = [
-      ...existing.filter((opt) => opt.id !== optionId),
-      { id: optionId, value: "low" },
+      ...existing.filter((opt) => opt.id !== vibeReasoningOptionId),
+      { id: vibeReasoningOptionId, value: "low" },
     ];
     useComposerDraftStore
       .getState()
@@ -3222,6 +3239,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         model: selectedModel,
         persistSticky: true,
       });
+    applyThreadModelPick(composerDraftTarget);
   });
   const composerControls = (
     <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
@@ -3273,7 +3291,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
         getModelDisabledReason={getModelDisabledReason}
         vibeCustomThreadId={vibeCustomThreadId}
-        vibeCurrentEffort={selectedPromptEffort}
+        vibeCurrentEffort={vibeCurrentEffort}
         onSwitchVibeEffortLow={switchVibeEffortLow}
       />
     </RuntimeModeLimitsTargetContext>
@@ -4595,7 +4613,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             <ComposerVibePrefillBanner
               threadId={vibeCustomThreadId}
               selectedModel={selectedModel}
-              currentEffort={selectedPromptEffort}
+              currentEffort={vibeCurrentEffort}
               onSwitchEffortLow={switchVibeEffortLow}
             />
           ) : null}
@@ -4661,7 +4679,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               <ComposerVibePrefillInlineStrip
                 threadId={vibeCustomThreadId}
                 selectedModel={selectedModel}
-                currentEffort={selectedPromptEffort}
+                currentEffort={vibeCurrentEffort}
                 onSwitchEffortLow={switchVibeEffortLow}
               />
             ) : null}

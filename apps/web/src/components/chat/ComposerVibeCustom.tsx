@@ -1,6 +1,7 @@
 import {
   BrainIcon,
   CheckIcon,
+  CopyIcon,
   PencilIcon,
   PinIcon,
   PlusIcon,
@@ -19,8 +20,30 @@ import {
   EMPTY_VIBE_CUSTOM_THREAD_STATE,
   isMistralLarge4Model,
   useVibeCustomStore,
+  type VibeCustomProfile,
   type VibePrefillUiOption,
 } from "./vibeCustomStore";
+
+const KNOWN_VIBE_TOOLS: ReadonlyArray<string> = [
+  "bash",
+  "read_file",
+  "write_file",
+  "edit",
+  "wait",
+  "skill",
+  "search_tool_functions",
+  "run_typescript",
+];
+
+function suggestCloneName(baseName: string, existingNames: ReadonlySet<string>): string {
+  const first = `${baseName}-copy`;
+  if (!existingNames.has(first)) return first;
+  for (let i = 2; i < 100; i++) {
+    const candidate = `${baseName}-${i}`;
+    if (!existingNames.has(candidate)) return candidate;
+  }
+  return `${baseName}-${Date.now().toString().slice(-4)}`;
+}
 
 const UI_OPTIONS: ReadonlyArray<{ id: VibePrefillUiOption; label: string }> = [
   { id: "drawer", label: "Drawer" },
@@ -224,9 +247,11 @@ export function ComposerVibeProfileControl(props: {
   );
 
   const [open, setOpen] = useState(false);
-  const [editingPrompt, setEditingPrompt] = useState(false);
+  const [editorMode, setEditorMode] = useState<null | "edit" | "clone" | "new">(null);
+  const [sourceProfileName, setSourceProfileName] = useState<string | null>(null);
   const [draftPrompt, setDraftPrompt] = useState("");
-  const [newProfileName, setNewProfileName] = useState("");
+  const [draftTools, setDraftTools] = useState<string[]>(["bash"]);
+  const [profileNameInput, setProfileNameInput] = useState("");
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -242,27 +267,49 @@ export function ComposerVibeProfileControl(props: {
     : threadState.profileName ?? "Default";
   const isCustomActive = threadState.profileName !== null || hasOverride;
 
-  const openEditor = () => {
-    setDraftPrompt(
-      threadState.systemPromptOverride ?? activeProfile?.prompt ?? "",
+  const openEditorForProfile = (profile: VibeCustomProfile, mode: "edit" | "clone") => {
+    const existingNames = new Set(profiles.map((p) => p.name));
+    setSourceProfileName(profile.name);
+    setDraftPrompt(profile.prompt);
+    setDraftTools([...profile.tools]);
+    setProfileNameInput(
+      mode === "clone" ? suggestCloneName(profile.name, existingNames) : profile.name,
     );
-    setNewProfileName(threadState.profileName ?? "");
     setSaveError(null);
-    setEditingPrompt(true);
+    setEditorMode(mode);
+  };
+
+  const openNewEditor = () => {
+    setSourceProfileName(threadState.profileName);
+    setDraftPrompt(threadState.systemPromptOverride ?? activeProfile?.prompt ?? "");
+    setDraftTools(activeProfile ? [...activeProfile.tools] : ["bash"]);
+    setProfileNameInput(threadState.profileName ?? "");
+    setSaveError(null);
+    setEditorMode("new");
+  };
+
+  const toggleDraftTool = (tool: string) => {
+    setDraftTools((prev) =>
+      prev.includes(tool) ? prev.filter((item) => item !== tool) : [...prev, tool],
+    );
   };
 
   const applyThreadOverride = () => {
     patchThreadState(threadId, {
       systemPromptOverride: draftPrompt.trim() ? draftPrompt : null,
     });
-    setEditingPrompt(false);
+    setEditorMode(null);
     setOpen(false);
   };
 
   const handleSaveAsProfile = async () => {
-    const cleanName = newProfileName.trim().toLowerCase();
+    const cleanName = profileNameInput.trim().toLowerCase();
     if (!cleanName) {
-      setSaveError("Enter a profile name (e.g. rp4).");
+      setSaveError("Enter a profile name (e.g. rp5).");
+      return;
+    }
+    if (editorMode === "clone" && profiles.some((p) => p.name === cleanName)) {
+      setSaveError(`vibe-${cleanName} already exists — pick a new name for the clone.`);
       return;
     }
     setSaving(true);
@@ -271,13 +318,13 @@ export function ComposerVibeProfileControl(props: {
       const saved = await saveProfile({
         name: cleanName,
         prompt: draftPrompt,
-        tools: activeProfile?.tools ?? ["bash"],
+        tools: draftTools,
       });
       patchThreadState(threadId, {
         profileName: saved.name,
         systemPromptOverride: null,
       });
-      setEditingPrompt(false);
+      setEditorMode(null);
       setOpen(false);
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : "Failed to save profile");
@@ -286,13 +333,15 @@ export function ComposerVibeProfileControl(props: {
     }
   };
 
+  const toolChoices = Array.from(new Set([...KNOWN_VIBE_TOOLS, ...draftTools]));
+
   return (
     <Popover
       open={open}
       onOpenChange={(nextOpen) => {
         setOpen(nextOpen);
         if (nextOpen) {
-          setEditingPrompt(false);
+          setEditorMode(null);
           void loadProfiles(true);
         }
       }}
@@ -305,7 +354,7 @@ export function ComposerVibeProfileControl(props: {
             className={cn(
               isCustomActive && "bg-primary/12 text-primary hover:bg-primary/18 hover:text-primary",
             )}
-            title="Select Mistral Vibe profile / system prompt"
+            title="Select, clone, or edit Mistral Vibe profile / system prompt"
           />
         }
       >
@@ -317,64 +366,125 @@ export function ComposerVibeProfileControl(props: {
       <PopoverPopup
         side="top"
         align="start"
-        className="w-84 max-w-[calc(100vw-2rem)] p-2"
+        className={cn(
+          "max-w-[calc(100vw-2rem)] p-2.5",
+          editorMode !== null ? "w-[30rem]" : "w-96",
+        )}
       >
-        {editingPrompt ? (
-          <div className="flex flex-col gap-2">
+        {editorMode !== null ? (
+          <div className="flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-foreground">
-                System prompt{threadState.profileName ? ` (${threadState.profileName})` : ""}
+                {editorMode === "clone" && sourceProfileName
+                  ? `Clone vibe-${sourceProfileName}`
+                  : editorMode === "edit" && sourceProfileName
+                    ? `Edit vibe-${sourceProfileName}`
+                    : "New Vibe profile / System prompt"}
               </span>
               <button
                 type="button"
-                onClick={() => setEditingPrompt(false)}
+                onClick={() => setEditorMode(null)}
                 className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
               >
                 Back
               </button>
             </div>
-            <textarea
-              value={draftPrompt}
-              onChange={(e) => setDraftPrompt(e.target.value)}
-              rows={7}
-              placeholder="Write or edit the system prompt for Mistral Vibe…"
-              className="w-full resize-y rounded-lg border border-border bg-background px-2.5 py-2 font-mono text-xs leading-relaxed text-foreground focus:border-primary focus:outline-none"
-            />
+
             <div className="flex items-center gap-1.5">
+              <span className="shrink-0 font-mono text-xs text-muted-foreground">vibe-</span>
               <input
                 type="text"
-                value={newProfileName}
-                onChange={(e) => setNewProfileName(e.target.value)}
-                placeholder="profile name (optional, e.g. rp4)"
-                className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                value={profileNameInput}
+                onChange={(e) => {
+                  setProfileNameInput(e.target.value);
+                  setSaveError(null);
+                }}
+                autoFocus={editorMode === "clone"}
+                placeholder="profile-name (lowercase, digits, - or _)"
+                className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
               />
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <span className="text-[11px] font-medium text-muted-foreground">System prompt</span>
+              <textarea
+                value={draftPrompt}
+                onChange={(e) => setDraftPrompt(e.target.value)}
+                rows={10}
+                placeholder="Write or edit the system prompt for Mistral Vibe…"
+                className="min-h-40 max-h-96 w-full resize-y rounded-lg border border-border bg-background px-2.5 py-2 font-mono text-xs leading-relaxed text-foreground focus:border-primary focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <span className="text-[11px] font-medium text-muted-foreground">
+                Allowed tools ({draftTools.length === 0 ? "none" : draftTools.length})
+              </span>
+              <div className="flex flex-wrap gap-1">
+                {toolChoices.map((tool) => {
+                  const enabled = draftTools.includes(tool);
+                  return (
+                    <button
+                      key={tool}
+                      type="button"
+                      onClick={() => toggleDraftTool(tool)}
+                      className={cn(
+                        "rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] transition-colors",
+                        enabled
+                          ? "border-primary/50 bg-primary/15 text-primary"
+                          : "border-border/70 bg-background/50 text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {tool}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {saveError ? <p className="text-[11px] text-destructive">{saveError}</p> : null}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="flex items-center gap-1">
+                {hasOverride ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => {
+                      patchThreadState(threadId, { systemPromptOverride: null });
+                      setEditorMode(null);
+                    }}
+                  >
+                    Reset override
+                  </Button>
+                ) : null}
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={applyThreadOverride}
+                >
+                  This thread only
+                </Button>
+              </div>
               <Button
                 type="button"
                 size="xs"
-                variant="outline"
                 disabled={saving}
                 onClick={() => void handleSaveAsProfile()}
-                className="h-7 shrink-0 px-2 text-xs"
               >
-                <PlusIcon className="size-3" />
-                Save profile
-              </Button>
-            </div>
-            {saveError ? <p className="text-[11px] text-destructive">{saveError}</p> : null}
-            <div className="flex items-center justify-end gap-1.5 pt-1">
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                onClick={() => {
-                  patchThreadState(threadId, { systemPromptOverride: null });
-                  setEditingPrompt(false);
-                }}
-              >
-                Reset override
-              </Button>
-              <Button type="button" size="xs" onClick={applyThreadOverride}>
-                Use for this thread
+                {editorMode === "clone" ? (
+                  <>
+                    <CopyIcon className="size-3" />
+                    Save clone &amp; select
+                  </>
+                ) : (
+                  <>
+                    <CheckIcon className="size-3" />
+                    Save profile &amp; select
+                  </>
+                )}
               </Button>
             </div>
           </div>
@@ -387,12 +497,12 @@ export function ComposerVibeProfileControl(props: {
               <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  onClick={openEditor}
+                  onClick={openNewEditor}
                   className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
-                  title="Edit system prompt or create profile"
+                  title="Create a new profile or custom thread prompt"
                 >
-                  <PencilIcon className="size-3" />
-                  Edit
+                  <PlusIcon className="size-3" />
+                  New
                 </button>
                 <button
                   type="button"
@@ -405,7 +515,7 @@ export function ComposerVibeProfileControl(props: {
               </div>
             </div>
 
-            <div className="max-h-64 space-y-0.5 overflow-y-auto">
+            <div className="max-h-72 space-y-0.5 overflow-y-auto">
               {/* Default pass-through option */}
               <button
                 type="button"
@@ -435,22 +545,24 @@ export function ComposerVibeProfileControl(props: {
               {profiles.map((profile) => {
                 const selected = threadState.profileName === profile.name && !hasOverride;
                 return (
-                  <button
+                  <div
                     key={profile.name}
-                    type="button"
-                    onClick={() => {
-                      patchThreadState(threadId, {
-                        profileName: profile.name,
-                        systemPromptOverride: null,
-                      });
-                      setOpen(false);
-                    }}
                     className={cn(
-                      "flex w-full items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-accent",
+                      "group flex w-full items-start gap-1.5 rounded-lg px-2 py-1.5 transition-colors hover:bg-accent",
                       selected && "bg-accent/70",
                     )}
                   >
-                    <div className="min-w-0 flex-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        patchThreadState(threadId, {
+                          profileName: profile.name,
+                          systemPromptOverride: null,
+                        });
+                        setOpen(false);
+                      }}
+                      className="min-w-0 flex-1 text-left"
+                    >
                       <div className="flex items-center gap-1.5">
                         <span className="text-xs font-medium text-foreground">
                           vibe-{profile.name}
@@ -458,21 +570,47 @@ export function ComposerVibeProfileControl(props: {
                         <span className="rounded bg-muted px-1 py-0.25 text-[10px] text-muted-foreground">
                           {profile.tools.length > 0 ? profile.tools.join(", ") : "no tools"}
                         </span>
+                        {selected ? (
+                          <CheckIcon className="size-3 shrink-0 text-primary" />
+                        ) : null}
                       </div>
                       <div className="line-clamp-1 text-[11px] text-muted-foreground">
                         {profile.promptPreview || "(empty prompt)"}
                       </div>
+                    </button>
+                    <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openEditorForProfile(profile, "clone");
+                        }}
+                        className="rounded p-1 text-muted-foreground hover:bg-background/80 hover:text-foreground"
+                        title={`Clone vibe-${profile.name}`}
+                        aria-label={`Clone vibe-${profile.name}`}
+                      >
+                        <CopyIcon className="size-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openEditorForProfile(profile, "edit");
+                        }}
+                        className="rounded p-1 text-muted-foreground hover:bg-background/80 hover:text-foreground"
+                        title={`Edit vibe-${profile.name}`}
+                        aria-label={`Edit vibe-${profile.name}`}
+                      >
+                        <PencilIcon className="size-3.5" />
+                      </button>
                     </div>
-                    {selected ? (
-                      <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-primary" />
-                    ) : null}
-                  </button>
+                  </div>
                 );
               })}
 
               {profiles.length === 0 ? (
                 <div className="px-2 py-2 text-[11px] text-muted-foreground">
-                  No profiles found in ~/.vibe-custom/profiles. Click Edit to create one.
+                  No profiles found in ~/.vibe-custom/profiles. Click New to create one.
                 </div>
               ) : null}
             </div>
