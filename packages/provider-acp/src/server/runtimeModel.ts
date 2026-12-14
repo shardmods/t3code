@@ -1734,6 +1734,7 @@ export function sessionUpdateCountsAsLoadReplayActivity(
 }
 
 export interface SessionLoadGate {
+  readonly onReplay?: (notification: EffectAcpSchema.SessionNotification) => void;
   readonly active: boolean;
   readonly sessionId: string;
   readonly lastActivityAtMillis: number | undefined;

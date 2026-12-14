@@ -476,6 +476,13 @@ export interface AcpApprovalPresentation {
 }
 
 export interface AcpAdapterV2Flavor {
+  readonly rewindSession?: (input: {
+    readonly runtime: AcpSessionRuntime.AcpSessionRuntime["Service"];
+    readonly sessionId: string;
+    readonly options: AcpSessionRuntime.AcpSessionActivationOptions;
+    readonly kept: string;
+    readonly discarded: ReadonlyArray<string>;
+  }) => Effect.Effect<AcpSessionRuntime.AcpSessionRuntimeStartResult, EffectAcpErrors.AcpError>;
   readonly buildAttachmentPrompt?: (input: {
     readonly text: string;
     readonly attachments: ReadonlyArray<ChatAttachment>;
@@ -14363,12 +14370,37 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   }
                   yield* awaitRuntimeTeardown();
                   itemIdentityVersion = 2;
-                  prepareTerminalEnvironment(
-                    yield* readMcpContext(rollbackInput.providerThread.appThreadId),
-                  );
-                  const replacement = yield* startFreshSession(
-                    rollbackInput.providerThread.appThreadId,
-                  ).pipe(Effect.retry({ times: 1 }));
+                  const { providerThread, target } = rollbackInput;
+                  const threadId = providerThread.appThreadId;
+                  let replacement: AcpSessionRuntime.AcpSessionRuntimeStartResult;
+                  if (flavor.rewindSession !== undefined && target.type === "provider_turn") {
+                    const sessionId = yield* nativeThreadId(driver, providerThread);
+                    const discarded = target.rewindPrompts;
+                    if (!canLoadSession || !discarded?.length || !target.message?.text) {
+                      return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                        driver,
+                        detail:
+                          "Cannot verify the native rewind boundary. The conversation was left unchanged.",
+                      });
+                    }
+                    yield* restartRuntimeAfterTeardownIfRequired(threadId);
+                    const mcp = yield* readMcpContext(threadId);
+                    prepareTerminalEnvironment(mcp, sessionId);
+                    // Never retry a destructive extension request or substitute a summary on failure.
+                    replacement = yield* flavor.rewindSession({
+                      runtime,
+                      sessionId,
+                      options: acpMcpActivation(mcp),
+                      kept: target.message.text,
+                      discarded,
+                    });
+                    yield* commitReplacementSession(threadId, replacement);
+                  } else {
+                    prepareTerminalEnvironment(yield* readMcpContext(threadId));
+                    replacement = yield* startFreshSession(threadId).pipe(
+                      Effect.retry({ times: 1 }),
+                    );
+                  }
                   const now = yield* DateTime.now;
                   return {
                     providerThread: {

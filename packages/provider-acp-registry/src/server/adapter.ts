@@ -87,6 +87,68 @@ export interface AcpRegistryAdapterV2Options {
   readonly assertComplete?: Effect.Effect<void, EffectAcpErrors.AcpError>;
 }
 
+// Vibe doesn't echo live user IDs to third-party clients. session/load replays them in order.
+export const rewindVibeSession = Effect.fn("Vibe.rewindSession")(function* (input: {
+  readonly runtime: Pick<AcpSessionRuntime.AcpSessionRuntime["Service"], "loadSession" | "request">;
+  readonly sessionId: string;
+  readonly options: AcpSessionRuntime.AcpSessionActivationOptions;
+  readonly kept: string;
+  readonly discarded: ReadonlyArray<string>;
+}) {
+  const { sessionId, runtime } = input;
+  const prompts = new Map<string, string>();
+  let missingId = false;
+  const loaded = yield* runtime.loadSession(sessionId, {
+    ...input.options,
+    onReplay: ({ update }) => {
+      if (update.sessionUpdate !== "user_message_chunk") return;
+      if (!update.messageId) {
+        missingId = true;
+        return;
+      }
+      const text = update.content.type === "text" ? update.content.text : "";
+      prompts.set(update.messageId, (prompts.get(update.messageId) ?? "") + text);
+    },
+  });
+  const expected = [input.kept, ...input.discarded];
+  const tail = Array.from(prompts).slice(-expected.length);
+  // T3 may prepend instructions. Match the entire suffix, including repeated prompts.
+  if (
+    loaded.sessionId !== sessionId ||
+    missingId ||
+    !input.discarded.length ||
+    !tail[1] ||
+    tail.length !== expected.length ||
+    !expected.every((text, index) => {
+      const prompt = tail[index]?.[1] ?? "";
+      const runtimeStart = prompt.lastIndexOf("\n\n<runtime_info>");
+      const actual = (runtimeStart < 0 ? prompt : prompt.slice(0, runtimeStart)).trim();
+      const wanted = text.trim();
+      return (
+        wanted.length > 0 &&
+        (actual === wanted ||
+          (actual.startsWith("<external_") && actual.endsWith("\n\n" + wanted)) ||
+          actual.endsWith("\n\nUser message:\n" + wanted) ||
+          actual.endsWith("\n\nUser message:\n" + text + "\n</user_request>") ||
+          actual.endsWith("<user_request>\n" + text + "\n</user_request>"))
+      );
+    })
+  ) {
+    return yield* EffectAcpErrors.AcpRequestError.invalidParams(
+      "Vibe history does not match the edit point. No messages were removed.",
+    );
+  }
+  const result = yield* runtime.request("_rewind/to", {
+    sessionId,
+    messageId: tail[1][0],
+    restoreFiles: false,
+  });
+  if (typeof result !== "object" || result === null || !("messageContent" in result)) {
+    return yield* EffectAcpErrors.AcpRequestError.invalidParams("Vibe did not confirm the rewind.");
+  }
+  return loaded;
+});
+
 // Mistral Vibe's application rate-limit code, outside ACP.
 const MISTRAL_VIBE_RATE_LIMITED = -31001;
 
@@ -264,13 +326,25 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
     copilotRouting !== undefined || prefersHttpMcpTransport(options.settings);
   const flavor: AcpAdapterV2Flavor = {
     driver: ACP_REGISTRY_PROVIDER,
-    // Cancelling a Copilot prompt also kills the background agents it started.
-    capabilities: isCopilot
+    ...(isVibe ? { rewindSession: rewindVibeSession } : {}),
+    capabilities: isVibe
       ? {
           ...AcpProviderCapabilitiesV2,
-          turns: { ...AcpProviderCapabilitiesV2.turns, supportsSteeringByInterruptRestart: false },
+          checkpointing: {
+            ...AcpProviderCapabilitiesV2.checkpointing,
+            providerCanRollbackConversation: true,
+          },
         }
-      : AcpProviderCapabilitiesV2,
+      : isCopilot
+        ? // Cancelling a Copilot prompt also kills the background agents it started.
+          {
+            ...AcpProviderCapabilitiesV2,
+            turns: {
+              ...AcpProviderCapabilitiesV2.turns,
+              supportsSteeringByInterruptRestart: false,
+            },
+          }
+        : AcpProviderCapabilitiesV2,
     customModels: readCustomModelEntries(options.settings.customModels).map((entry) => entry.slug),
     compactViaAdvertisedCommand: true,
     // Claude Code has native ToolSearch; Copilot uses dynamic tools/list_changed; other ACP agents defer via tool_search/tool_call.

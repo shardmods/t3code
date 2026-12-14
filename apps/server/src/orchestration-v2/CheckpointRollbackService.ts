@@ -252,6 +252,7 @@ export const layer: Layer.Layer<
         return yield* invalidTarget();
       }
       const targetOrdinal = checkpoint.appRunOrdinal ?? checkpoint.ordinalWithinScope;
+      let keptSessionId: string | undefined;
       let rollbackTarget: ProviderAdapter.ProviderAdapterV2RollbackTarget;
       if (targetOrdinal === 0 || intermediateBaseline) {
         rollbackTarget = {
@@ -280,6 +281,7 @@ export const layer: Layer.Layer<
           providerTurnId: targetTurn.id,
           attemptId: targetAttempt.id,
         });
+        keptSessionId = attempt?.nativeThreadId;
         const message =
           attempt === undefined
             ? undefined
@@ -481,6 +483,27 @@ export const layer: Layer.Layer<
           turn.providerThreadId === providerThread.id &&
           (turn.runAttemptId === null || !rolledBackAttemptIds.has(turn.runAttemptId)),
       );
+
+      // Vibe's rewind extension needs the exact boundary in the current native session.
+      if (
+        providerThread.driver === "acpRegistry" &&
+        session.providerSession.capabilities.checkpointing.providerCanRollbackConversation &&
+        rollbackTarget.type === "provider_turn" &&
+        runsToRollback.length > 0
+      ) {
+        if (
+          keptSessionId === undefined ||
+          keptSessionId !== providerThread.nativeThreadRef?.nativeId
+        ) {
+          return yield* invalidTarget();
+        }
+        const rewindPrompts = yield* Effect.forEach(runsToRollback, (run) =>
+          projections
+            .getRunMessage(input.threadId, run.id)
+            .pipe(Effect.map((message) => message?.text ?? "")),
+        );
+        rollbackTarget = { ...rollbackTarget, rewindPrompts };
+      }
 
       // A first prompt stopped before the provider started left no native conversation to rewind.
       const providerNeverStarted =
