@@ -81,10 +81,13 @@ function PrefillEditorBody(props: {
   const patchThreadState = useVibeCustomStore((s) => s.patchThreadState);
   const setUiOption = useVibeCustomStore((s) => s.setUiOption);
 
+  const hasAnyPrefill =
+    threadState.reasoningPrefill.trim().length > 0 ||
+    (threadState.replyPrefill ?? "").trim().length > 0;
   const normalizedEffort = (currentEffort ?? "").toLowerCase();
   const showLowEffortNudge =
     isMistralLarge4Model(selectedModel) &&
-    threadState.reasoningPrefill.trim().length > 0 &&
+    hasAnyPrefill &&
     normalizedEffort !== "" &&
     normalizedEffort !== "low";
 
@@ -162,17 +165,18 @@ function PrefillEditorBody(props: {
             ))}
           </div>
 
-          {threadState.reasoningPrefill.trim().length > 0 ? (
+          {hasAnyPrefill ? (
             <button
               type="button"
               onClick={() =>
                 patchThreadState(threadId, {
                   reasoningPrefill: "",
+                  replyPrefill: "",
                   reasoningPrefillPinned: false,
                 })
               }
               className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
-              title="Clear thought prefill"
+              title="Clear thought and reply prefill"
             >
               Clear
             </button>
@@ -204,6 +208,25 @@ function PrefillEditorBody(props: {
         placeholder="Steer Mistral Large 4's opening thought for this reply…"
         className="w-full resize-none rounded-lg border border-border/60 bg-background/50 px-2.5 py-1.5 text-xs italic leading-relaxed text-foreground placeholder:text-muted-foreground/70 focus:border-primary/60 focus:outline-none"
       />
+
+      <div className="flex items-center gap-2">
+        <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
+          Start reply with
+        </span>
+        <input
+          type="text"
+          value={threadState.replyPrefill ?? ""}
+          onChange={(e) =>
+            patchThreadState(
+              threadId,
+              { replyPrefill: e.target.value },
+              { debounceMs: 180 },
+            )
+          }
+          placeholder='optional, e.g. "Actually yes, " (forces immediate writing)'
+          className="h-7 min-w-0 flex-1 rounded-md border border-border/60 bg-background/50 px-2 text-xs text-foreground placeholder:text-muted-foreground/70 focus:border-primary/60 focus:outline-none"
+        />
+      </div>
 
       {showLowEffortNudge ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/25 bg-primary/8 px-2.5 py-1.5 text-[11.5px] text-foreground/90">
@@ -644,7 +667,9 @@ export function ComposerVibeThoughtControl(props: {
     (s) => s.threadStates[threadId] ?? EMPTY_VIBE_CUSTOM_THREAD_STATE,
   );
 
-  const hasPrefill = threadState.reasoningPrefill.trim().length > 0;
+  const hasPrefill =
+    threadState.reasoningPrefill.trim().length > 0 ||
+    (threadState.replyPrefill ?? "").trim().length > 0;
   const isActive = drawerOpen || hasPrefill;
 
   const triggerContents = (
@@ -733,7 +758,17 @@ export function ComposerVibePrefillBanner(props: {
     (s) => s.threadStates[threadId] ?? EMPTY_VIBE_CUSTOM_THREAD_STATE,
   );
 
-  const hasPrefill = threadState.reasoningPrefill.trim().length > 0;
+  const hasPrefill =
+    threadState.reasoningPrefill.trim().length > 0 ||
+    (threadState.replyPrefill ?? "").trim().length > 0;
+  const pinnedSummary = [
+    threadState.reasoningPrefill.trim(),
+    (threadState.replyPrefill ?? "").trim()
+      ? `→ "${(threadState.replyPrefill ?? "").trim()}"`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   // Option A expanded attached drawer (or Option C fallback when mobile composer is collapsed)
   if ((uiOption === "drawer" || (uiOption === "inline" && composerCollapsedMobile)) && drawerOpen) {
@@ -766,7 +801,7 @@ export function ComposerVibePrefillBanner(props: {
               <PinIcon className="size-3 shrink-0 text-primary" />
               <span className="shrink-0 font-medium text-primary">Pinned thought:</span>
               <span className="truncate italic text-muted-foreground">
-                {threadState.reasoningPrefill.trim()}
+                {pinnedSummary}
               </span>
             </button>
             <button
@@ -774,6 +809,7 @@ export function ComposerVibePrefillBanner(props: {
               onClick={() =>
                 patchThreadState(threadId, {
                   reasoningPrefill: "",
+                  replyPrefill: "",
                   reasoningPrefillPinned: false,
                 })
               }

@@ -21,6 +21,7 @@ export interface VibeCustomThreadState {
   readonly profileName: string | null;
   readonly systemPromptOverride: string | null;
   readonly reasoningPrefill: string;
+  readonly replyPrefill: string;
   readonly reasoningPrefillPinned: boolean;
   readonly uiOption: VibePrefillUiOption;
   readonly lastInjectedPrefill: string | null;
@@ -36,6 +37,7 @@ const DEFAULT_THREAD_STATE: VibeCustomThreadState = {
   profileName: null,
   systemPromptOverride: null,
   reasoningPrefill: "",
+  replyPrefill: "",
   reasoningPrefillPinned: false,
   uiOption: "drawer",
   lastInjectedPrefill: null,
@@ -271,6 +273,7 @@ function normalizeThreadState(
         ? raw.systemPromptOverride
         : null,
     reasoningPrefill: typeof raw.reasoningPrefill === "string" ? raw.reasoningPrefill : "",
+    replyPrefill: typeof raw.replyPrefill === "string" ? raw.replyPrefill : "",
     reasoningPrefillPinned: Boolean(raw.reasoningPrefillPinned),
     uiOption:
       raw.uiOption && VALID_UI_OPTIONS.has(raw.uiOption) ? raw.uiOption : fallbackUiOption,
@@ -369,19 +372,32 @@ export function rewriteMistralChatCompletionBody(
   body: Buffer;
   modified: boolean;
   injectedPrefill: string | null;
+  injectedReplyPrefill: string | null;
   modelName: string | null;
 } {
   let payload: Record<string, unknown>;
   try {
     payload = JSON.parse(rawBody.toString("utf8")) as Record<string, unknown>;
   } catch {
-    return { body: rawBody, modified: false, injectedPrefill: null, modelName: null };
+    return {
+      body: rawBody,
+      modified: false,
+      injectedPrefill: null,
+      injectedReplyPrefill: null,
+      modelName: null,
+    };
   }
 
   const modelName = typeof payload.model === "string" ? payload.model : null;
   const messages = payload.messages;
   if (!Array.isArray(messages)) {
-    return { body: rawBody, modified: false, injectedPrefill: null, modelName };
+    return {
+      body: rawBody,
+      modified: false,
+      injectedPrefill: null,
+      injectedReplyPrefill: null,
+      modelName,
+    };
   }
 
   const metadata =
@@ -391,7 +407,13 @@ export function rewriteMistralChatCompletionBody(
   const callType = typeof metadata?.call_type === "string" ? metadata.call_type : null;
   // Leave utility calls (titles, compaction) untouched, matching vibe-custom.
   if (callType !== "main_call" && callType !== "secondary_call" && !("tools" in payload)) {
-    return { body: rawBody, modified: false, injectedPrefill: null, modelName };
+    return {
+      body: rawBody,
+      modified: false,
+      injectedPrefill: null,
+      injectedReplyPrefill: null,
+      modelName,
+    };
   }
 
   const state = getVibeCustomThreadState(threadId);
@@ -439,29 +461,40 @@ export function rewriteMistralChatCompletionBody(
     modified = true;
   }
 
-  // 2. Reasoning prefill injection (works on Mistral Large 4 via synthetic think tool-call roundtrip)
+  // 2. Reasoning + optional reply-opener prefill injection
+  // Works on Mistral Large 4 via synthetic think tool-call roundtrip (args="{}" avoids injection flags).
   const prefill = state.reasoningPrefill.trim();
+  const replyPrefill = state.replyPrefill.trim().length > 0 ? state.replyPrefill : "";
   const lastMsg = nextMessages.length > 0 ? nextMessages[nextMessages.length - 1] : null;
   const lastRole =
     lastMsg && typeof lastMsg === "object" ? (lastMsg as Record<string, unknown>).role : null;
   let injectedPrefill: string | null = null;
+  let injectedReplyPrefill: string | null = null;
 
-  if (prefill.length > 0 && lastRole === "user") {
+  if ((prefill.length > 0 || replyPrefill.length > 0) && lastRole === "user") {
     const syntheticCallId = `pre${NodeCrypto.randomBytes(3).toString("hex")}`;
+    const assistantContent: Array<Record<string, unknown>> = [];
+    if (prefill.length > 0) {
+      assistantContent.push({
+        type: "thinking",
+        thinking: [{ type: "text", text: prefill }],
+      });
+    }
+    if (replyPrefill.length > 0) {
+      assistantContent.push({
+        type: "text",
+        text: replyPrefill,
+      });
+    }
     nextMessages.push(
       {
         role: "assistant",
-        content: [
-          {
-            type: "thinking",
-            thinking: [{ type: "text", text: prefill }],
-          },
-        ],
+        content: assistantContent,
         tool_calls: [
           {
             id: syntheticCallId,
             type: "function",
-            function: { name: "think", arguments: JSON.stringify({ thought: prefill }) },
+            function: { name: "think", arguments: "{}" },
           },
         ],
       },
@@ -480,18 +513,25 @@ export function rewriteMistralChatCompletionBody(
     ) {
       payload.reasoning_effort = "low";
     }
-    injectedPrefill = prefill;
+    injectedPrefill = prefill.length > 0 ? prefill : null;
+    injectedReplyPrefill = replyPrefill.length > 0 ? replyPrefill : null;
     modified = true;
 
     updateVibeCustomThreadState(threadId, {
-      lastInjectedPrefill: prefill,
+      lastInjectedPrefill: prefill.length > 0 ? prefill : replyPrefill,
       lastInjectedAt: Date.now(),
-      ...(state.reasoningPrefillPinned ? {} : { reasoningPrefill: "" }),
+      ...(state.reasoningPrefillPinned ? {} : { reasoningPrefill: "", replyPrefill: "" }),
     });
   }
 
   if (!modified) {
-    return { body: rawBody, modified: false, injectedPrefill: null, modelName };
+    return {
+      body: rawBody,
+      modified: false,
+      injectedPrefill: null,
+      injectedReplyPrefill: null,
+      modelName,
+    };
   }
 
   payload.messages = nextMessages;
@@ -499,6 +539,7 @@ export function rewriteMistralChatCompletionBody(
     body: Buffer.from(JSON.stringify(payload), "utf8"),
     modified: true,
     injectedPrefill,
+    injectedReplyPrefill,
     modelName,
   };
 }
@@ -544,9 +585,17 @@ function handleProxyRequest(
     const rewritten =
       isChatCompletions && rawBody.length > 0
         ? rewriteMistralChatCompletionBody(rawBody, threadId)
-        : { body: rawBody, modified: false, injectedPrefill: null, modelName: null };
+        : {
+            body: rawBody,
+            modified: false,
+            injectedPrefill: null,
+            injectedReplyPrefill: null,
+            modelName: null,
+          };
     const body = rewritten.body;
     const injectedPrefill = rewritten.injectedPrefill;
+    const injectedReplyPrefill = rewritten.injectedReplyPrefill;
+    const hasStreamEcho = Boolean(injectedPrefill || injectedReplyPrefill);
     const fallbackModelName = rewritten.modelName ?? "mistral-large-4-0";
 
     const headers: Record<string, string | string[]> = {};
@@ -601,39 +650,64 @@ function handleProxyRequest(
         const statusCode = upstreamRes.statusCode ?? 502;
         const contentType = String(upstreamRes.headers["content-type"] ?? "").toLowerCase();
 
-        // Echo the prefilled thought back into the Mistral stream so vibe-acp emits a real
-        // agent_thought_chunk and T3 renders the native Thought block (and history keeps it).
-        if (statusCode === 200 && injectedPrefill && contentType.includes("text/event-stream")) {
+        // Echo the prefilled thought and/or reply opener into the Mistral stream so T3 shows
+        // the native Thought block + seamless opening text (and Vibe history stays complete).
+        if (statusCode === 200 && hasStreamEcho && contentType.includes("text/event-stream")) {
           res.writeHead(statusCode, resHeaders);
           let injected = false;
           let pendingBuf = "";
-          const buildSyntheticThinkingChunk = (
+          const buildSyntheticPrefixEvents = (
             id: string,
             created: number,
             model: string,
             includeRole: boolean,
-          ) =>
-            `data: ${JSON.stringify({
-              id,
-              object: "chat.completion.chunk",
-              created,
-              model,
-              choices: [
-                {
-                  index: 0,
-                  delta: {
-                    ...(includeRole ? { role: "assistant" } : {}),
-                    content: [
-                      {
-                        type: "thinking",
-                        thinking: [{ type: "text", text: `${injectedPrefill}\n\n` }],
-                      },
-                    ],
+          ) => {
+            let out = "";
+            let roleUsed = false;
+            if (injectedPrefill) {
+              out += `data: ${JSON.stringify({
+                id,
+                object: "chat.completion.chunk",
+                created,
+                model,
+                choices: [
+                  {
+                    index: 0,
+                    delta: {
+                      ...(includeRole ? { role: "assistant" } : {}),
+                      content: [
+                        {
+                          type: "thinking",
+                          thinking: [{ type: "text", text: `${injectedPrefill}\n\n` }],
+                        },
+                      ],
+                    },
+                    finish_reason: null,
                   },
-                  finish_reason: null,
-                },
-              ],
-            })}\n\n`;
+                ],
+              })}\n\n`;
+              roleUsed = true;
+            }
+            if (injectedReplyPrefill) {
+              out += `data: ${JSON.stringify({
+                id,
+                object: "chat.completion.chunk",
+                created,
+                model,
+                choices: [
+                  {
+                    index: 0,
+                    delta: {
+                      ...(includeRole && !roleUsed ? { role: "assistant" } : {}),
+                      content: injectedReplyPrefill,
+                    },
+                    finish_reason: null,
+                  },
+                ],
+              })}\n\n`;
+            }
+            return out;
+          };
 
           upstreamRes.on("data", (chunk: Buffer) => {
             if (injected) {
@@ -677,11 +751,11 @@ function handleProxyRequest(
             }
 
             if (firstHasContent) {
-              res.write(buildSyntheticThinkingChunk(id, created, model, true));
+              res.write(buildSyntheticPrefixEvents(id, created, model, true));
               res.write(firstEvent);
             } else {
               res.write(firstEvent);
-              res.write(buildSyntheticThinkingChunk(id, created, model, false));
+              res.write(buildSyntheticPrefixEvents(id, created, model, false));
             }
             if (rest.length > 0) {
               res.write(rest);
@@ -699,7 +773,7 @@ function handleProxyRequest(
           return;
         }
 
-        if (statusCode === 200 && injectedPrefill && contentType.includes("application/json")) {
+        if (statusCode === 200 && hasStreamEcho && contentType.includes("application/json")) {
           const resChunks: Buffer[] = [];
           upstreamRes.on("data", (chunk: Buffer) => resChunks.push(chunk));
           upstreamRes.on("end", () => {
@@ -711,14 +785,35 @@ function handleProxyRequest(
               };
               const msg = parsed.choices?.[0]?.message;
               if (msg) {
-                const thinkingChunk = {
-                  type: "thinking",
-                  thinking: [{ type: "text", text: injectedPrefill }],
-                };
+                const prefixText = injectedReplyPrefill ?? "";
+                const thinkingChunk = injectedPrefill
+                  ? {
+                      type: "thinking",
+                      thinking: [{ type: "text", text: injectedPrefill }],
+                    }
+                  : null;
                 if (typeof msg.content === "string") {
-                  msg.content = [thinkingChunk, { type: "text", text: msg.content }];
+                  const combinedText = `${prefixText}${msg.content}`;
+                  msg.content = thinkingChunk
+                    ? [thinkingChunk, { type: "text", text: combinedText }]
+                    : combinedText;
                 } else if (Array.isArray(msg.content)) {
-                  msg.content = [thinkingChunk, ...msg.content];
+                  const items = msg.content.slice();
+                  if (prefixText) {
+                    const textIdx = items.findIndex(
+                      (item) =>
+                        item &&
+                        typeof item === "object" &&
+                        (item as Record<string, unknown>).type === "text",
+                    );
+                    if (textIdx >= 0) {
+                      const prev = items[textIdx] as { type: string; text?: string };
+                      items[textIdx] = { ...prev, text: `${prefixText}${prev.text ?? ""}` };
+                    } else {
+                      items.push({ type: "text", text: prefixText });
+                    }
+                  }
+                  msg.content = thinkingChunk ? [thinkingChunk, ...items] : items;
                 }
                 outRes = Buffer.from(JSON.stringify(parsed), "utf8");
               }

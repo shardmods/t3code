@@ -15,6 +15,7 @@ export interface VibeCustomThreadState {
   readonly profileName: string | null;
   readonly systemPromptOverride: string | null;
   readonly reasoningPrefill: string;
+  readonly replyPrefill: string;
   readonly reasoningPrefillPinned: boolean;
   readonly uiOption: VibePrefillUiOption;
   readonly lastInjectedPrefill: string | null;
@@ -25,6 +26,7 @@ export const EMPTY_VIBE_CUSTOM_THREAD_STATE: VibeCustomThreadState = {
   profileName: null,
   systemPromptOverride: null,
   reasoningPrefill: "",
+  replyPrefill: "",
   reasoningPrefillPinned: false,
   uiOption: "drawer",
   lastInjectedPrefill: null,
@@ -196,7 +198,8 @@ export const useVibeCustomStore = create<VibeCustomStoreState>((set, get) => ({
           },
           drawerOpenByThread:
             prev.drawerOpenByThread[threadId] === undefined &&
-            nextState.reasoningPrefill.trim().length > 0 &&
+            (nextState.reasoningPrefill.trim().length > 0 ||
+              (nextState.replyPrefill ?? "").trim().length > 0) &&
             nextState.uiOption !== "popover"
               ? { ...prev.drawerOpenByThread, [threadId]: true }
               : prev.drawerOpenByThread,
@@ -266,7 +269,10 @@ export const useVibeCustomStore = create<VibeCustomStoreState>((set, get) => ({
 
   consumeOneShotLocalPrefill: (threadId) => {
     const current = get().threadStates[threadId];
-    if (!current || current.reasoningPrefillPinned || !current.reasoningPrefill.trim()) {
+    const hasAny =
+      Boolean(current?.reasoningPrefill.trim()) ||
+      Boolean((current?.replyPrefill ?? "").trim());
+    if (!current || current.reasoningPrefillPinned || !hasAny) {
       return;
     }
     // Only clear local UI input; the server proxy clears its own copy after injecting into the turn.
@@ -275,9 +281,10 @@ export const useVibeCustomStore = create<VibeCustomStoreState>((set, get) => ({
         ...prev.threadStates,
         [threadId]: {
           ...current,
-          lastInjectedPrefill: current.reasoningPrefill.trim(),
+          lastInjectedPrefill: current.reasoningPrefill.trim() || current.replyPrefill.trim(),
           lastInjectedAt: Date.now(),
           reasoningPrefill: "",
+          replyPrefill: "",
         },
       },
       drawerOpenByThread: {
