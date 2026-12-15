@@ -379,6 +379,88 @@ function resolveMistralApiKey(): string | null {
   return null;
 }
 
+export function hasVibeCustomSystemPrompt(threadId: string): boolean {
+  const state = getVibeCustomThreadState(threadId);
+  if (state.systemPromptOverride !== null && state.systemPromptOverride.trim().length > 0) {
+    return true;
+  }
+  return state.profileName !== null && getVibeCustomProfile(state.profileName) !== null;
+}
+
+const T3_PROMPT_BLOCK_PATTERNS: ReadonlyArray<RegExp> = [
+  /<t3_code_instructions>[\s\S]*?<\/t3_code_instructions>/gu,
+  /<t3_code_orchestration_instructions>[\s\S]*?<\/t3_code_orchestration_instructions>/gu,
+  /<runtime_info>[\s\S]*?<\/runtime_info>/gu,
+  /<pull_request_linking>[\s\S]*?<\/pull_request_linking>/gu,
+  /<workspace_folders>[\s\S]*?<\/workspace_folders>/gu,
+  /^Use `t3_feedback` only when the user asks you to send T3 feedback\.$/gmu,
+  /^`t3_feedback` reports are wanted and cheap\.[^\n]*$/gmu,
+];
+
+export function stripT3PromptInstructions(text: string): string {
+  if (
+    !text.includes("<t3_code_instructions>") &&
+    !text.includes("<t3_code_orchestration_instructions>") &&
+    !text.includes("<runtime_info>") &&
+    !text.includes("<pull_request_linking>") &&
+    !text.includes("<workspace_folders>") &&
+    !text.includes("<user_request>")
+  ) {
+    return text;
+  }
+  let cleaned = text;
+  for (const pattern of T3_PROMPT_BLOCK_PATTERNS) {
+    cleaned = cleaned.replace(pattern, "");
+  }
+  cleaned = cleaned.replace(/<user_request>\r?\n?([\s\S]*?)\r?\n?<\/user_request>/gu, "$1");
+  return cleaned.trim();
+}
+
+function stripT3InstructionsFromUserMessage(msg: unknown): {
+  readonly message: unknown;
+  readonly changed: boolean;
+} {
+  if (!msg || typeof msg !== "object") return { message: msg, changed: false };
+  const record = msg as Record<string, unknown>;
+  if (record.role !== "user") return { message: msg, changed: false };
+
+  if (typeof record.content === "string") {
+    const cleaned = stripT3PromptInstructions(record.content);
+    if (cleaned === record.content) return { message: msg, changed: false };
+    return { message: { ...record, content: cleaned }, changed: true };
+  }
+
+  if (Array.isArray(record.content)) {
+    let changed = false;
+    const nextParts: Array<unknown> = [];
+    for (const part of record.content) {
+      if (
+        part &&
+        typeof part === "object" &&
+        (part as Record<string, unknown>).type === "text" &&
+        typeof (part as Record<string, unknown>).text === "string"
+      ) {
+        const original = (part as Record<string, unknown>).text as string;
+        const cleaned = stripT3PromptInstructions(original);
+        if (cleaned !== original) {
+          changed = true;
+          if (cleaned.length > 0) {
+            nextParts.push({ ...(part as Record<string, unknown>), text: cleaned });
+          }
+          continue;
+        }
+      }
+      nextParts.push(part);
+    }
+    if (!changed) return { message: msg, changed: false };
+    const finalContent =
+      nextParts.length > 0 ? nextParts : [{ type: "text", text: "" }];
+    return { message: { ...record, content: finalContent }, changed: true };
+  }
+
+  return { message: msg, changed: false };
+}
+
 export function rewriteMistralChatCompletionBody(
   rawBody: Buffer,
   threadId: string,
@@ -452,9 +534,11 @@ export function rewriteMistralChatCompletionBody(
 
   // 1. System prompt + tool filtering from selected vibe-custom profile (or custom override)
   if (effectivePrompt !== null) {
-    nextMessages = nextMessages.filter(
-      (msg) => !(msg && typeof msg === "object" && (msg as Record<string, unknown>).role === "system"),
-    );
+    nextMessages = nextMessages
+      .filter(
+        (msg) => !(msg && typeof msg === "object" && (msg as Record<string, unknown>).role === "system"),
+      )
+      .map((msg) => stripT3InstructionsFromUserMessage(msg).message);
     if (effectivePrompt.trim().length > 0) {
       nextMessages.unshift({ role: "system", content: effectivePrompt });
     }
