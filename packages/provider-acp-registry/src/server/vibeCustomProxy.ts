@@ -66,7 +66,6 @@ const SHARED_VIBE_ENTRIES = [
   "logs",
   "plugin-data",
   "skills-registry-cache",
-  "model_catalog_cache.json",
   "whoami_cache.json",
   "connector_bootstrap_cache.json",
   "managed_config_cache.json",
@@ -1120,6 +1119,36 @@ export async function prepareVibeCustomRuntimeEnv(
   }
 
   const proxyApiBase = `http://127.0.0.1:${port}/t/${encodeURIComponent(threadId)}/v1`;
+
+  // Seed per-thread model_catalog_cache.json with `<principal>@<proxyApiBase>` aliases so
+  // Vibe gets an immediate catalog cache hit on session/new and session/load (Vibe keys its
+  // disk catalog cache by `<principal>@<api_base>` for non-default endpoints and won't block
+  // session open when active_model is pinned, which otherwise drops catalog models like DeepSeek).
+  try {
+    const srcCatalog = NodePath.join(realVibeHome, "model_catalog_cache.json");
+    const dstCatalog = NodePath.join(customHome, "model_catalog_cache.json");
+    if (NodeFS.existsSync(srcCatalog)) {
+      const parsed = JSON.parse(NodeFS.readFileSync(srcCatalog, "utf8")) as Record<string, unknown>;
+      const seeded: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(parsed)) {
+        if (!key.includes("@")) {
+          seeded[key] = value;
+          seeded[`${key}@${proxyApiBase}`] = value;
+        }
+      }
+      try {
+        if (NodeFS.lstatSync(dstCatalog).isSymbolicLink()) {
+          NodeFS.unlinkSync(dstCatalog);
+        }
+      } catch {
+        // Not a symlink yet
+      }
+      NodeFS.writeFileSync(dstCatalog, JSON.stringify(seeded), "utf8");
+    }
+  } catch {
+    // Non-fatal: Vibe falls back to background catalog fetch
+  }
+
   const generatedConfig = `${baseConfig ? `${baseConfig}\n\n` : ""}# Managed by T3 Code Vibe Custom proxy
 [[providers]]
 name = "mistral"
