@@ -100,3 +100,40 @@ it.effect("rewinds Vibe before the first discarded prompt, leaving file restore 
     ]);
   }),
 );
+
+it.effect("succeeds without calling _rewind/to when discarded turns never reached Vibe", () =>
+  Effect.gen(function* () {
+    const requests: unknown[] = [];
+    yield* rewindVibeSession({
+      kept: "keep",
+      discarded: ["failed-before-send"],
+      sessionId: "vibe",
+      options: {},
+      runtime: {
+        loadSession: (sessionId, options) =>
+          Effect.sync(() => {
+            options?.onReplay?.({
+              sessionId,
+              update: {
+                sessionUpdate: "user_message_chunk",
+                messageId: "one",
+                content: { type: "text", text: "keep" },
+              },
+            });
+            return {
+              sessionId,
+              initializeResult: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] },
+              sessionSetupResult: {},
+              modelConfigId: undefined,
+            };
+          }),
+        request: (method, params) =>
+          Effect.sync(() => {
+            requests.push([method, params]);
+            return { messageContent: "unused" };
+          }),
+      },
+    });
+    assert.deepEqual(requests, []);
+  }),
+);

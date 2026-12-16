@@ -111,37 +111,57 @@ export const rewindVibeSession = Effect.fn("Vibe.rewindSession")(function* (inpu
       prompts.set(update.messageId, (prompts.get(update.messageId) ?? "") + text);
     },
   });
-  const expected = [input.kept, ...input.discarded];
-  const tail = Array.from(prompts).slice(-expected.length);
-  // T3 may prepend instructions. Match the entire suffix, including repeated prompts.
-  if (
-    loaded.sessionId !== sessionId ||
-    missingId ||
-    !input.discarded.length ||
-    !tail[1] ||
-    tail.length !== expected.length ||
-    !expected.every((text, index) => {
-      const prompt = tail[index]?.[1] ?? "";
-      const runtimeStart = prompt.lastIndexOf("\n\n<runtime_info>");
-      const actual = (runtimeStart < 0 ? prompt : prompt.slice(0, runtimeStart)).trim();
-      const wanted = text.trim();
-      return (
-        wanted.length > 0 &&
-        (actual === wanted ||
-          (actual.startsWith("<external_") && actual.endsWith("\n\n" + wanted)) ||
-          actual.endsWith("\n\nUser message:\n" + wanted) ||
-          actual.endsWith("\n\nUser message:\n" + text + "\n</user_request>") ||
-          actual.endsWith("<user_request>\n" + text + "\n</user_request>"))
-      );
-    })
-  ) {
+  const promptList = Array.from(prompts);
+  const matchesPrompt = (prompt: string, text: string): boolean => {
+    const runtimeStart = prompt.lastIndexOf("\n\n<runtime_info>");
+    const actual = (runtimeStart < 0 ? prompt : prompt.slice(0, runtimeStart)).trim();
+    const wanted = text.trim();
+    return (
+      wanted.length > 0 &&
+      (actual === wanted ||
+        (actual.startsWith("<external_") && actual.endsWith("\n\n" + wanted)) ||
+        actual.endsWith("\n\nUser message:\n" + wanted) ||
+        actual.endsWith("\n\nUser message:\n" + text + "\n</user_request>") ||
+        actual.endsWith("<user_request>\n" + text + "\n</user_request>"))
+    );
+  };
+  // T3 may prepend instructions, and trailing discarded turns that failed before reaching Vibe
+  // (e.g. openSession errors) won't exist in Vibe's history. Match the longest prefix of
+  // [kept, ...discarded] at the tail of Vibe's replayed prompts.
+  let matchedTail: ReadonlyArray<[string, string]> | null = null;
+  let matchedDiscardedCount = -1;
+  if (loaded.sessionId === sessionId && !missingId && input.discarded.length > 0) {
+    for (let count = input.discarded.length; count >= 0; count--) {
+      const expected = [input.kept, ...input.discarded.slice(0, count)];
+      const tail = promptList.slice(-expected.length);
+      if (
+        tail.length === expected.length &&
+        expected.every((text, index) => matchesPrompt(tail[index]?.[1] ?? "", text))
+      ) {
+        matchedTail = tail;
+        matchedDiscardedCount = count;
+        break;
+      }
+    }
+  }
+  if (matchedTail === null) {
+    return yield* EffectAcpErrors.AcpRequestError.invalidParams(
+      "Vibe history does not match the edit point. No messages were removed.",
+    );
+  }
+  // All discarded turns failed before Vibe ever recorded them — Vibe is already at `kept`.
+  if (matchedDiscardedCount === 0) {
+    return loaded;
+  }
+  const rewindTargetId = matchedTail[1]?.[0];
+  if (!rewindTargetId) {
     return yield* EffectAcpErrors.AcpRequestError.invalidParams(
       "Vibe history does not match the edit point. No messages were removed.",
     );
   }
   const result = yield* runtime.request("_rewind/to", {
     sessionId,
-    messageId: tail[1][0],
+    messageId: rewindTargetId,
     restoreFiles: false,
   });
   if (typeof result !== "object" || result === null || !("messageContent" in result)) {
