@@ -913,6 +913,7 @@ export interface AcpAdapterV2Flavor {
     initializeResult: EffectAcpSchema.InitializeResponse,
   ) => boolean;
   /** True when a thread uses a custom system prompt and should omit T3's injected prompt instructions. */
+  readonly onPromptPrepared?: (threadId: ThreadId, messageId: MessageId) => void;
   readonly shouldSkipT3Instructions?: (threadId: ThreadId) => boolean;
 }
 
@@ -12164,6 +12165,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             deliveredContext,
             isNativeSlashCommand,
           );
+          flavor.onPromptPrepared?.(turnInput.threadId, turnInput.message.messageId);
           const skipT3Instructions = flavor.shouldSkipT3Instructions?.(turnInput.threadId) === true;
           const text = skipT3Instructions
             ? messageText

@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- hosts a local Node HTTP proxy for Mistral Vibe ACP sessions and reads ~/.vibe-custom profiles synchronously
-import { automaticPrefixModel, nativePrefixModels, type VibeNativePrefixModel } from "@t3tools/shared/vibePrefill";
+import { turnPrefill, type VibeTurnPrefill, automaticPrefixModel, nativePrefixModels, type VibeNativePrefixModel } from "@t3tools/shared/vibePrefill";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
@@ -342,6 +342,35 @@ export function adoptDraftVibeCustomState(draftKey: string, threadId: string): V
   return getVibeCustomThreadState(threadId);
 }
 
+// A queued turn can start long after the composer has moved on to another draft.
+function turnPath(threadId: string, messageId: string) {
+  const key = NodeCrypto.createHash("sha256").update(JSON.stringify([threadId, messageId])).digest("hex");
+  return NodePath.join(t3UserdataDir(), "vibe-prefills", key + ".json");
+}
+
+export function saveTurnPrefill(threadId: string, messageId: string, input: Partial<VibeTurnPrefill>) {
+  const path = turnPath(threadId, messageId);
+  const value = turnPrefill(normalizeThreadState(input, "drawer"));
+  NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true, mode: 0o700 });
+  const tmp = path + "." + NodeCrypto.randomUUID();
+  NodeFS.writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 });
+  NodeFS.renameSync(tmp, path);
+  return value;
+}
+
+export function readTurnPrefill(threadId: string, messageId: string): VibeTurnPrefill | null {
+  const path = turnPath(threadId, messageId);
+  if (!NodeFS.existsSync(path)) return null;
+  return turnPrefill(normalizeThreadState(JSON.parse(NodeFS.readFileSync(path, "utf8")), "drawer"));
+}
+
+const activePrefills = new Map<string, VibeTurnPrefill>();
+export function beginVibeTurn(threadId: string, messageId: string) {
+  const saved = readTurnPrefill(threadId, messageId);
+  if (saved) activePrefills.set(threadId, saved);
+  else activePrefills.delete(threadId);
+}
+
 function globMatch(value: string, pattern: string): boolean {
   const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   const regexStr = `^${escaped.replace(/\*/g, ".*").replace(/\?/g, ".")}$`;
@@ -516,7 +545,9 @@ export function rewriteMistralChatCompletionBody(
     };
   }
 
-  const state = getVibeCustomThreadState(threadId);
+  const draft = getVibeCustomThreadState(threadId);
+  const saved = activePrefills.get(threadId);
+  const state = saved ? { ...draft, ...saved } : draft;
   const profile = state.profileName ? getVibeCustomProfile(state.profileName) : null;
   const effectivePrompt =
     state.systemPromptOverride !== null && state.systemPromptOverride.trim().length > 0
@@ -671,10 +702,13 @@ export function rewriteMistralChatCompletionBody(
 
     modified = true;
 
+    if (saved) activePrefills.set(threadId, { ...saved, reasoningPrefill: "", replyPrefill: "" });
+    const preserveDraft = state.reasoningPrefillPinned || draft.reasoningPrefillPinned ||
+      draft.reasoningPrefill !== state.reasoningPrefill || draft.replyPrefill !== state.replyPrefill;
     updateVibeCustomThreadState(threadId, {
       lastInjectedPrefill: prefill.length > 0 ? prefill : replyPrefill,
       lastInjectedAt: Date.now(),
-      ...(state.reasoningPrefillPinned ? {} : { reasoningPrefill: "", replyPrefill: "" }),
+      ...(preserveDraft ? {} : { reasoningPrefill: "", replyPrefill: "" }),
     });
   }
 

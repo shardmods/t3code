@@ -18,7 +18,7 @@ import {
   makeCopilotSubagentRouting,
 } from "./copilotAcp.ts";
 import { prefersHttpMcpTransport } from "./mcpTransport.ts";
-import { hasVibeCustomSystemPrompt, prepareVibeCustomRuntimeEnv } from "./vibeCustomProxy.ts";
+import { beginVibeTurn, hasVibeCustomSystemPrompt, prepareVibeCustomRuntimeEnv } from "./vibeCustomProxy.ts";
 import { defaultInstanceIdForDriver, ProviderDriverKind } from "@t3tools/contracts";
 import { readCustomModelEntries } from "@t3tools/shared/model";
 import type { AcpRegistrySettings } from "../settings.ts";
@@ -414,6 +414,7 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
     ...(isVibe
       ? {
           registerExtensions: registerMistralVibeAcpExtensions,
+          onPromptPrepared: beginVibeTurn,
           shouldSkipT3Instructions: hasVibeCustomSystemPrompt,
         }
       : {}),

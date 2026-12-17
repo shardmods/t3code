@@ -9,6 +9,7 @@ import {
   PlusIcon,
   RefreshCwIcon,
   SparklesIcon,
+  TextCursorInputIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -503,7 +504,7 @@ export function ComposerVibePrefillBanner({
   const pinned = state.reasoningPrefillPinned;
   const thought = state.reasoningPrefill;
   const reply = state.replyPrefill ?? "";
-  const summary = thought.trim() || reply.trim();
+  const summary = [thought.trim(), reply.trim()].filter(Boolean).join("  →  ");
   if (!open && !summary) return null;
 
   const clear = () =>
@@ -542,9 +543,11 @@ export function ComposerVibePrefillBanner({
               setOpen(threadId, false);
             }
           }}>
-            <div className="flex items-center gap-1">
-              <BrainIcon className="mr-1 size-3.5 text-muted-foreground" />
-              <span className="mr-auto font-medium">Thought</span>
+            <div className="flex items-center gap-1 pb-1">
+              <span className="mr-auto flex items-center gap-1.5 text-xs font-medium">
+                {pinned ? "Pinned" : "This turn"}
+                {automatic && <span className="text-muted-foreground font-normal">· Native</span>}
+              </span>
               {summary && (
                 <button type="button" onClick={clear} className="px-1.5 text-muted-foreground hover:text-foreground">
                   Clear
@@ -564,23 +567,27 @@ export function ComposerVibePrefillBanner({
                 <ChevronDownIcon className="size-4" />
               </button>
             </div>
-            <textarea
-              aria-label="Thought"
-              rows={2}
-              value={thought}
-              onChange={(e) => patch(threadId, { reasoningPrefill: e.target.value }, { debounceMs: 180 })}
-              placeholder="Give the model a starting thought…"
-              className={cn(field, "max-h-[24dvh] min-h-10 resize-y [field-sizing:content] focus-visible:ring-1 focus-visible:ring-ring/50 rounded")}
-            />
-            <label className="flex items-center gap-3 border-t border-border/60 py-1.5 focus-within:border-primary/60">
-              <span className="shrink-0 font-medium">Reply opener</span>
-              <input
-                value={reply}
-                onChange={(e) => patch(threadId, { replyPrefill: e.target.value }, { debounceMs: 180 })}
-                placeholder="First words of the reply…"
-                className={field}
-              />
-            </label>
+            <div className="grid min-w-0 grid-cols-1 gap-2 pb-2 @lg:grid-cols-2">
+              {(["reasoningPrefill", "replyPrefill"] as const).map((key) => {
+                const isThought = key === "reasoningPrefill";
+                const Icon = isThought ? BrainIcon : TextCursorInputIcon;
+                return (
+                  <label key={key} className="flex min-w-0 flex-col gap-1 rounded-xl border border-border/60 bg-background/55 px-3 py-2 focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/10">
+                    <span className="flex items-center gap-1.5 text-xs font-medium">
+                      <Icon className="size-3.5 text-muted-foreground" />
+                      {isThought ? "Thought" : "Reply opener"}
+                    </span>
+                    <textarea
+                      value={isThought ? thought : reply}
+                      rows={2}
+                      onChange={(event) => patch(threadId, { [key]: event.target.value }, { debounceMs: 180 })}
+                      placeholder={isThought ? "Start the thought…" : "Start the reply…"}
+                      className={cn(field, "min-h-10 max-h-[20dvh] resize-y [field-sizing:content]")}
+                    />
+                  </label>
+                );
+              })}
+            </div>
             {!automatic && (
               <div className="flex flex-wrap items-center gap-2 pb-1 text-muted-foreground">
                 <select

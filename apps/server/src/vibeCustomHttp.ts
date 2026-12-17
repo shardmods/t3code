@@ -1,6 +1,8 @@
 import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts";
 import {
   adoptDraftVibeCustomState,
+  readTurnPrefill,
+  saveTurnPrefill,
   getVibeCustomGlobalUiOption,
   getVibeCustomThreadState,
   listVibeCustomProfiles,
@@ -103,6 +105,8 @@ export const layer = Layer.mergeAll(
       const request = yield* HttpServerRequest.HttpServerRequest;
       const url = parseRequestUrl(request);
       const threadId = url?.searchParams.get("threadId")?.trim() || "__default__";
+      const messageId = url?.searchParams.get("messageId");
+      if (messageId) return jsonResponse({ prefill: readTurnPrefill(threadId, messageId) });
       return jsonResponse({
         state: getVibeCustomThreadState(threadId),
         profiles: listVibeCustomProfiles(),
@@ -129,6 +133,9 @@ export const layer = Layer.mergeAll(
         record.patch && typeof record.patch === "object"
           ? (record.patch as Partial<VibeCustomThreadState>)
           : {};
+      if (typeof record.messageId === "string" && record.messageId) {
+        return jsonResponse({ prefill: saveTurnPrefill(threadId, record.messageId, patch) });
+      }
       const state = updateVibeCustomThreadState(threadId, patch);
       return jsonResponse({ state });
     }),

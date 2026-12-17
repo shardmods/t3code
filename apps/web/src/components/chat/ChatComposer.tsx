@@ -367,7 +367,7 @@ import {
   ComposerVibePrefillBanner,
   useEnsureVibeCustomSynced,
 } from "./ComposerVibeCustom";
-import { isMistralVibeSelection, useVibeCustomStore } from "./vibeCustomStore";
+import { isMistralVibeSelection } from "./vibeCustomStore";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
@@ -2868,9 +2868,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       submissionTarget,
       event,
       onSend: (sendEvent) => {
-        if (vibeCustomEnabled && vibeCustomThreadId) {
-          void useVibeCustomStore.getState().flushThreadState(vibeCustomThreadId);
-        }
         providerInputRejectedRef.current = false;
         onSend(
           sendEvent,
@@ -2888,9 +2885,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     });
     setComposerSubmissionError(submission.validationMessage);
     if (!submission.didDispatch) return false;
-    if (vibeCustomEnabled && vibeCustomThreadId) {
-      useVibeCustomStore.getState().consumeOneShotLocalPrefill(vibeCustomThreadId);
-    }
     onTypingGuardSend();
     if (shouldBlurMobileComposerOnSubmit()) {
       blurMobileComposerAfterSend();
@@ -3205,7 +3199,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   useEnsureVibeCustomSynced(vibeCustomThreadId, vibeCustomEnabled);
   const vibeEffortOptionIds = new Set(["thinking", "reasoningEffort", "effort", "thought_level"]);
   const vibeModelRecord = selectedProviderModels.find((item) => item.slug === selectedModel);
-  const vibeReasoningDescriptor = vibeModelRecord?.options?.find(
+  const vibeReasoningDescriptor = vibeModelRecord?.capabilities?.optionDescriptors?.find(
     (opt) => opt.type === "select" && (opt.role === "reasoning" || vibeEffortOptionIds.has(opt.id)),
   );
   const vibeReasoningOptionId = vibeReasoningDescriptor?.id ?? "thinking";
@@ -3216,7 +3210,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (opt) => opt.id === vibeReasoningOptionId || vibeEffortOptionIds.has(opt.id),
   )?.value;
   const vibeDefaultEffortValue =
-    vibeReasoningDescriptor?.type === "select" ? vibeReasoningDescriptor.default : undefined;
+    vibeReasoningDescriptor?.type === "select"
+      ? vibeReasoningDescriptor.currentValue ?? vibeReasoningDescriptor.options.find((choice) => choice.isDefault)?.id
+      : undefined;
   const vibeCurrentEffort =
     typeof vibeDraftEffortValue === "string"
       ? vibeDraftEffortValue

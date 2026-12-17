@@ -1,3 +1,4 @@
+import { isMistralVibeSelection, prepareVibeMessage, useVibeCustomStore } from "./vibeCustomStore";
 import * as Equal from "effect/Equal";
 import { msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -1013,6 +1014,9 @@ export function useComposerSend(input: ComposerSendInput) {
       return;
     }
     const threadIdForSend = activeThread.id;
+    const vibeDraft = isMistralVibeSelection(ctxSelectedModelSelection.instanceId, ctxSelectedModel)
+      ? useVibeCustomStore.getState().threadStates[threadIdForSend]
+      : undefined;
     const sendSnapshot = snapshotComposerSend({
       prompt: promptForSend,
       images: composerImages,
@@ -1608,6 +1612,13 @@ export function useComposerSend(input: ComposerSendInput) {
       }
     }
 
+    if (failure === null && vibeDraft) {
+      const prepared = await settlePromise(() =>
+        prepareVibeMessage(threadIdForSend, messageIdForSend, vibeDraft),
+      );
+      if (prepared._tag === "Failure") failure = prepared;
+    }
+
     let backgroundDraftOpened = false;
     let turnStartSucceeded = false;
     if (failure === null && turnAttachmentsResult._tag === "Success") {
@@ -1720,6 +1731,10 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        const vibeStore = useVibeCustomStore.getState();
+        if (vibeDraft && vibeStore.threadStates[threadIdForSend] === vibeDraft) {
+          vibeStore.consumeOneShotLocalPrefill(threadIdForSend);
+        }
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,

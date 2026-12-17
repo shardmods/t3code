@@ -1,3 +1,4 @@
+import { VibeEditButton } from "./VibeTurnEditor";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
 import {
@@ -320,6 +321,7 @@ function ReasoningTraceEntry({
           />
           {!isStreaming && ctx.threadRef?.threadId ? (
             <div className="mt-1.5 flex items-center gap-2" onClick={stopRowToggle}>
+              {entry.runId && <VibeEditButton target={{ kind: "thought", runId: entry.runId, text }} />}
               <button
                 type="button"
                 onClick={() => {

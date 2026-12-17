@@ -1,3 +1,5 @@
+import type { VibeBranchDraft } from "./VibeTurnEditor";
+import { EMPTY_VIBE_CUSTOM_THREAD_STATE, isMistralVibeSelection, readVibeMessage, seedVibeBranch, useVibeCustomStore } from "./vibeCustomStore";
 import { msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
@@ -94,6 +96,54 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     reportFailure: false,
   });
 
+  const createThread = useAtomCommand(threadEnvironment.create, { reportFailure: false });
+  const branchVibeTurn = useStableCallback(async ({ message, prefill }: VibeBranchDraft) => {
+    if (!activeThread || !serverProjection || activeEnvironmentUnavailable ||
+        !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
+      throw new Error("Reconnect to the thread before opening a branch.");
+    }
+    const run = serverProjection.runs.find((candidate) => candidate.userMessageId === message.id);
+    if (!run) throw new Error("Open this turn in its original thread to branch from it.");
+    const previous = serverProjection.runs
+      .filter((candidate) => candidate.ordinal < run.ordinal && candidate.providerThreadId &&
+        ["completed", "interrupted", "failed", "cancelled"].includes(candidate.status))
+      .sort((a, b) => b.ordinal - a.ordinal)[0];
+    const base = run.freshContext ? null : previous
+      ? { sourceThreadId: activeThread.id, runId: previous.id }
+      : activeThread.forkedFrom?.type === "run"
+        ? { sourceThreadId: activeThread.forkedFrom.threadId, runId: activeThread.forkedFrom.runId }
+        : null;
+    if (!run.freshContext && !base && run.ordinal > 1 && !serverProjection.runs.some((r) => r.ordinal === 1)) {
+      throw new Error("Load the preceding turns before opening a branch.");
+    }
+    const targetThreadId = newThreadId();
+    const ref = scopeThreadRef(environmentId, targetThreadId);
+    const title = activeThread.title.slice(0, 110) + " · edit";
+    const result = base
+      ? await forkThreadFromRun({ environmentId, input: { ...base, targetThreadId, title } })
+      : await createThread({
+          environmentId,
+          input: {
+            threadId: targetThreadId, title, projectId: activeThread.projectId,
+            modelSelection: activeThread.modelSelection, runtimeMode: activeThread.runtimeMode,
+            interactionMode: activeThread.interactionMode, branch: activeThread.branch,
+            worktreePath: activeThread.worktreePath,
+          },
+        });
+    if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+    if (!(await waitForThreadShell(ref))) throw new Error("The branch is still syncing. Check the sidebar.");
+    const restored = await rewindToMessage({
+      branch: true, message, environmentId, threadId: activeThread.id,
+      draftTarget: ref, composerHasPendingAttachments: false, createAssetUrl: createAttachmentAssetUrl,
+    });
+    if (restored.error !== null) throw new Error(restored.error);
+    const source = useVibeCustomStore.getState().threadStates[activeThread.id] ?? EMPTY_VIBE_CUSTOM_THREAD_STATE;
+    await seedVibeBranch(targetThreadId, source, prefill);
+    if (currentRouteThreadKeyRef.current === routeThreadKey) {
+      await navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) });
+    }
+  });
+
   const onRevertToTurnCount = async (
     turnCount: number,
     messageId: MessageId,
@@ -142,6 +192,14 @@ export function useTimelineRewind(input: TimelineRewindInput) {
       return;
     }
 
+    const selection = activeThread.modelSelection;
+    const saved = isMistralVibeSelection(selection.instanceId, selection.model)
+      ? await readVibeMessage(activeThread.id, messageId).catch(() => undefined)
+      : null;
+    if (saved === undefined) {
+      setThreadError(activeThread.id, "Could not restore the prefills. The conversation is unchanged.");
+      return;
+    }
     useComposerDraftStore.setState((store) => ({
       rewindingThreadKeys: new Set(store.rewindingThreadKeys).add(routeThreadKey),
     }));
@@ -168,6 +226,11 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     if (rewind.error !== null) {
       setThreadError(activeThread.id, rewind.error);
       return;
+    }
+    if (saved) {
+      const store = useVibeCustomStore.getState();
+      store.patchThreadState(activeThread.id, saved);
+      store.setDrawerOpen(activeThread.id, Boolean(saved.reasoningPrefill || saved.replyPrefill));
     }
     if (currentRouteThreadKeyRef.current === routeThreadKey) {
       const nextPrompt = rewind.prompt;
@@ -236,6 +299,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
   };
   const onRevertTimelineTurnStable = useStableCallback(onRevertTimelineTurn);
   return {
+    branchVibeTurn,
     onConfirmRevertStable,
     onForkFromRunStable,
     onRevertTimelineTurnStable,

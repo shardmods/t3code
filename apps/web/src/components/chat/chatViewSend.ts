@@ -182,16 +182,20 @@ export async function startFanoutThread(input: {
 export async function rewindToMessage(input: {
   readonly message: ChatMessage;
   readonly environmentId: EnvironmentId;
-  readonly routeThreadRef: ScopedThreadRef;
   readonly threadId: ThreadId;
-  readonly turnCount: number;
-  readonly restoreFiles: boolean;
-  readonly checkpoint: ReturnType<typeof findRevertCheckpoint>;
   readonly draftTarget: ScopedThreadRef | DraftId;
   readonly composerHasPendingAttachments: boolean;
   readonly createAssetUrl: Parameters<
     typeof prepareRevertedMessageAttachments
   >[0]["createAssetUrl"];
+} & ({
+  readonly branch: true;
+} | {
+  readonly branch?: false;
+  readonly routeThreadRef: ScopedThreadRef;
+  readonly turnCount: number;
+  readonly restoreFiles: boolean;
+  readonly checkpoint: ReturnType<typeof findRevertCheckpoint>;
   readonly revertThreadCheckpoint: (value: {
     environmentId: EnvironmentId;
     input: {
@@ -203,7 +207,7 @@ export async function rewindToMessage(input: {
       scopeId?: string;
     };
   }) => Promise<AtomCommandResult<unknown, unknown>>;
-}): Promise<
+})): Promise<
   | { readonly error: string; readonly prompt?: never }
   | { readonly error: null; readonly prompt: string }
 > {
@@ -230,41 +234,43 @@ export async function rewindToMessage(input: {
         m(msg("Make room for this message's attachments in the composer before rewinding.")),
       );
     }
-    const commandId = CommandId.make(randomUUID());
-    const unrestored = await waitForRevertedMessage(
-      input.routeThreadRef,
-      input.turnCount,
-      commandId,
-      async () => {
-        const result = await input.revertThreadCheckpoint({
-          environmentId,
-          input: {
-            commandId,
-            threadId: input.threadId,
-            turnCount: input.turnCount,
-            restoreFiles: input.restoreFiles,
-            ...(input.checkpoint === undefined
-              ? {}
-              : { checkpointId: input.checkpoint.id, scopeId: input.checkpoint.scopeId }),
-          },
-        });
-        if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-      },
-    );
-    if (unrestored.length > 0) {
-      toastManager.add({
-        type: "warning",
-        title: m(msg("Some repositories were not rewound")),
-        description: m(
-          msg`${plural(
-            { count: unrestored.length },
-            {
-              one: part`${{ repositories: unrestored.join(", ") }} had no snapshot from before these turns, so it keeps the changes. Check the uncommitted changes there.`,
-              other: part`${{ repositories: unrestored.join(", ") }} had no snapshot from before these turns, so they keep the changes. Check the uncommitted changes there.`,
+    if (!input.branch) {
+      const commandId = CommandId.make(randomUUID());
+      const unrestored = await waitForRevertedMessage(
+        input.routeThreadRef,
+        input.turnCount,
+        commandId,
+        async () => {
+          const result = await input.revertThreadCheckpoint({
+            environmentId,
+            input: {
+              commandId,
+              threadId: input.threadId,
+              turnCount: input.turnCount,
+              restoreFiles: input.restoreFiles,
+              ...(input.checkpoint === undefined
+                ? {}
+                : { checkpointId: input.checkpoint.id, scopeId: input.checkpoint.scopeId }),
             },
-          )}`,
-        ),
-      });
+          });
+          if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+        },
+      );
+      if (unrestored.length > 0) {
+        toastManager.add({
+          type: "warning",
+          title: m(msg("Some repositories were not rewound")),
+          description: m(
+            msg`${plural(
+              { count: unrestored.length },
+              {
+                one: part`${{ repositories: unrestored.join(", ") }} had no snapshot from before these turns, so it keeps the changes. Check the uncommitted changes there.`,
+                other: part`${{ repositories: unrestored.join(", ") }} had no snapshot from before these turns, so they keep the changes. Check the uncommitted changes there.`,
+              },
+            )}`,
+          ),
+        });
+      }
     }
     const images: ComposerImageAttachment[] = [];
     const restoredFiles: ComposerFileAttachment[] = [];

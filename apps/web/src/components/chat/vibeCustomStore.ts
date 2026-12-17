@@ -1,4 +1,4 @@
-import type { VibeNativePrefixModel } from "@t3tools/shared/vibePrefill";
+import { turnPrefill, type VibeTurnPrefill, type VibeNativePrefixModel } from "@t3tools/shared/vibePrefill";
 import { create } from "zustand";
 
 export type VibePrefillUiOption = "drawer" | "popover" | "inline";
@@ -88,7 +88,18 @@ interface VibeCustomStoreState {
 const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingPatches = new Map<string, Partial<VibeCustomThreadState>>();
 
-async function sendThreadPatch(
+const writes = new Map<string, Promise<VibeCustomThreadState | null>>();
+
+function sendThreadPatch(threadId: string, patch: Partial<VibeCustomThreadState>) {
+  const current = (writes.get(threadId) ?? Promise.resolve()).then(() => writePatch(threadId, patch));
+  writes.set(threadId, current);
+  void current.finally(() => {
+    if (writes.get(threadId) === current) writes.delete(threadId);
+  });
+  return current;
+}
+
+async function writePatch(
   threadId: string,
   patch: Partial<VibeCustomThreadState>,
 ): Promise<VibeCustomThreadState | null> {
@@ -268,6 +279,8 @@ export const useVibeCustomStore = create<VibeCustomStoreState>((set, get) => ({
     pendingPatches.delete(threadId);
     if (toSend) {
       await sendThreadPatch(threadId, toSend);
+    } else {
+      await writes.get(threadId);
     }
   },
 
@@ -279,7 +292,7 @@ export const useVibeCustomStore = create<VibeCustomStoreState>((set, get) => ({
     if (!current || current.reasoningPrefillPinned || !hasAny) {
       return;
     }
-    // Only clear local UI input; the server proxy clears its own copy after injecting into the turn.
+    void sendThreadPatch(threadId, { reasoningPrefill: "", replyPrefill: "" });
     set((prev) => ({
       threadStates: {
         ...prev.threadStates,
@@ -320,3 +333,45 @@ export const useVibeCustomStore = create<VibeCustomStoreState>((set, get) => ({
     return data.profile;
   },
 }));
+
+export async function prepareVibeMessage(
+  threadId: string,
+  messageId: string,
+  draft: VibeCustomThreadState,
+) {
+  await useVibeCustomStore.getState().flushThreadState(threadId);
+  const response = await fetch("/api/vibe-custom/state", {
+    method: "PUT",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ threadId, messageId, patch: turnPrefill(draft) }),
+  });
+  if (!response.ok) throw new Error("Could not save the prefills for this message.");
+}
+
+export async function readVibeMessage(threadId: string, messageId: string) {
+  const response = await fetch("/api/vibe-custom/state?" + new URLSearchParams({ threadId, messageId }), {
+    credentials: "include", cache: "no-store",
+  });
+  if (!response.ok) throw new Error("Could not load this message’s prefills.");
+  const data = (await response.json()) as { prefill: VibeTurnPrefill | null };
+  return data.prefill;
+}
+
+export async function seedVibeBranch(
+  threadId: string,
+  source: VibeCustomThreadState,
+  values: VibeTurnPrefill,
+) {
+  const state = await sendThreadPatch(threadId, {
+    profileName: source.profileName,
+    systemPromptOverride: source.systemPromptOverride,
+    ...turnPrefill(values),
+  });
+  if (!state) throw new Error("Could not save the branch’s prefills.");
+  useVibeCustomStore.setState((s) => ({
+    threadStates: { ...s.threadStates, [threadId]: state },
+    loadedThreadIds: { ...s.loadedThreadIds, [threadId]: true },
+    drawerOpenByThread: { ...s.drawerOpenByThread, [threadId]: true },
+  }));
+}

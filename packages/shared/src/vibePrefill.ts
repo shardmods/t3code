@@ -23,3 +23,21 @@ export function automaticPrefixModel(model: string | null) {
       return null;
   }
 }
+
+export interface VibeTurnPrefill {
+  readonly reasoningPrefill: string;
+  readonly replyPrefill: string;
+  readonly reasoningPrefillPinned: boolean;
+  readonly nativePrefixEnabled: boolean;
+  readonly nativePrefixModel: VibeNativePrefixModel;
+}
+
+export function turnPrefill(state: VibeTurnPrefill): VibeTurnPrefill {
+  return {
+    reasoningPrefill: state.reasoningPrefill,
+    replyPrefill: state.replyPrefill,
+    reasoningPrefillPinned: state.reasoningPrefillPinned,
+    nativePrefixEnabled: state.nativePrefixEnabled,
+    nativePrefixModel: state.nativePrefixModel,
+  };
+}

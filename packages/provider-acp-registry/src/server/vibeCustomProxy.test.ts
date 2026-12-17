@@ -88,3 +88,33 @@ it("prefers the current Mistral 5 model over disabled or stale routing settings"
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+it("recalls exact pairs by message and keeps queued turns separate from a later draft", async () => {
+  const home = mkdtempSync(join(tmpdir(), "vibe-pairs-"));
+  vi.stubEnv("T3CODE_HOME", home);
+  try {
+    const { beginVibeTurn, saveTurnPrefill, readTurnPrefill } = await import("./vibeCustomProxy.ts");
+    const first = { reasoningPrefill: "First", replyPrefill: "A:\n " };
+    const second = { reasoningPrefill: "Second", replyPrefill: "B: " };
+    saveTurnPrefill("test", "1", first);
+    saveTurnPrefill("test", "2", second);
+    updateVibeCustomThreadState("test", { reasoningPrefill: "Next", replyPrefill: "C: " });
+    const input = Buffer.from(JSON.stringify({
+      model: "mistral-5-0-flash", tools: [], messages: [{ role: "user", content: "Same question" }],
+    }));
+    for (const [key, expected] of [["2", second], ["1", first]] as const) {
+      beginVibeTurn("test", key);
+      const result = rewriteMistralChatCompletionBody(input, "test");
+      assert.equal(result.injectedPrefill, expected.reasoningPrefill);
+      assert.equal(result.injectedReplyPrefill, expected.replyPrefill);
+      assert.isFalse(rewriteMistralChatCompletionBody(input, "test").modified);
+      assert.equal(readTurnPrefill("test", key)?.replyPrefill, expected.replyPrefill);
+      assert.isNull(readTurnPrefill("other", key));
+    }
+    beginVibeTurn("test", "new");
+    assert.equal(rewriteMistralChatCompletionBody(input, "test").injectedReplyPrefill, "C: ");
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
