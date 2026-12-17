@@ -7,7 +7,11 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 export type VibePrefillUiOption = "drawer" | "popover" | "inline";
-export type VibeNativePrefixModel = "mistral-medium-latest" | "deepseek-v4-1-flash-1017";
+export type VibeNativePrefixModel =
+  | "mistral-medium-latest"
+  | "deepseek-v4-1-flash-1017"
+  | "mistral-5-0-flash"
+  | "mistral-5-0-nano";
 
 export interface VibeCustomProfile {
   readonly name: string;
@@ -53,6 +57,8 @@ const VALID_UI_OPTIONS = new Set<VibePrefillUiOption>(["drawer", "popover", "inl
 const VALID_NATIVE_PREFIX_MODELS = new Set<VibeNativePrefixModel>([
   "mistral-medium-latest",
   "deepseek-v4-1-flash-1017",
+  "mistral-5-0-flash",
+  "mistral-5-0-nano",
 ]);
 const PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]*$/;
 const RESERVED_PROFILE_NAMES = new Set(["list", "custom", "default"]);
@@ -567,7 +573,7 @@ export function rewriteMistralChatCompletionBody(
   }
 
   // 2. Reasoning + optional reply-opener prefill injection
-  // - Native prefix ON: routes to mistral-medium-latest or deepseek-v4-1-flash-1017 with real prefix: true
+  // - Native prefix ON: routes to the selected native model with real prefix: true
   // - Native prefix OFF: stays on normal model (synthetic think tool-call workaround for Mistral Large 4)
   const prefill = state.reasoningPrefill.trim();
   const replyPrefill = state.replyPrefill.trim().length > 0 ? state.replyPrefill : "";
@@ -609,10 +615,13 @@ export function rewriteMistralChatCompletionBody(
         } else if (curEffort === "medium") {
           payload.reasoning_effort = "low";
         }
+      } else {
+        const effort = payload.reasoning_effort;
+        payload.reasoning_effort = effort === "high" || effort === "max" ? effort : "low";
       }
 
       // Use real native Mistral `prefix: true` (no tool boundary).
-      // For text-only on mistral-medium-latest or deepseek, send string content when no thinking chunk.
+      // For text-only prefills, send string content.
       const nativeContent =
         prefill.length === 0 && replyPrefill.length > 0 ? replyPrefill : assistantContent;
       nextMessages.push({
@@ -623,13 +632,14 @@ export function rewriteMistralChatCompletionBody(
 
       injectedPrefill = prefill.length > 0 ? prefill : null;
       injectedReplyPrefill = replyPrefill.length > 0 ? replyPrefill : null;
+      // Mistral 5 Flash and Nano already stream both prefixes, including paired ones.
       // Mistral Medium echoes thinking chunks (and string-only prefixes) itself in SSE,
       // but does NOT echo the text chunk when paired with a thinking chunk.
       // DeepSeek does NOT echo either thinking or text chunks in SSE.
       if (targetModel === "mistral-medium-latest") {
         echoPrefillThinking = false;
         echoReplyPrefill = prefill.length > 0 && replyPrefill.length > 0;
-      } else {
+      } else if (targetModel === "deepseek-v4-1-flash-1017") {
         echoPrefillThinking = prefill.length > 0;
         echoReplyPrefill = replyPrefill.length > 0;
       }

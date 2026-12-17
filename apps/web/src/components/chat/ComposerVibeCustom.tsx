@@ -26,6 +26,8 @@ import {
 } from "./vibeCustomStore";
 
 const NATIVE_PREFIX_MODELS: ReadonlyArray<{ id: VibeNativePrefixModel; label: string }> = [
+  { id: "mistral-5-0-flash", label: "Mistral 5 Flash" },
+  { id: "mistral-5-0-nano", label: "Mistral 5 Nano" },
   { id: "mistral-medium-latest", label: "Medium 3.5" },
   { id: "deepseek-v4-1-flash-1017", label: "DeepSeek V4.1" },
 ];
@@ -115,7 +117,7 @@ function PrefillEditorBody(props: {
         <div className="flex flex-wrap items-center gap-1.5">
           {/* Scope toggle: This turn vs Pin */}
           <div
-            className="inline-flex items-center rounded-md border border-border/70 bg-background/60 p-0.5 text-[11px]"
+            className="inline-flex flex-wrap items-center rounded-md border border-border/70 bg-background/60 p-0.5 text-[11px]"
             role="group"
             aria-label="Prefill scope"
           >
@@ -254,7 +256,7 @@ function PrefillEditorBody(props: {
                 ? "border-primary/50 bg-primary/15 text-primary"
                 : "border-border/70 bg-background/50 text-muted-foreground hover:text-foreground",
             )}
-            title="Use real token-level Mistral prefix: true by routing prefilled turns to Medium 3.5 or DeepSeek V4.1"
+            title="Use the selected model for turns with a thought or reply prefill"
           >
             <span
               className={cn(
@@ -267,13 +269,14 @@ function PrefillEditorBody(props: {
 
           {nativePrefixOn ? (
             <div
-              className="inline-flex items-center rounded-md border border-border/70 bg-background/60 p-0.5 text-[11px]"
+              className="inline-flex flex-wrap items-center rounded-md border border-border/70 bg-background/60 p-0.5 text-[11px]"
               role="group"
               aria-label="Native prefix model"
             >
               {NATIVE_PREFIX_MODELS.map((m) => (
                 <button
                   key={m.id}
+                  aria-pressed={nativePrefixModel === m.id}
                   type="button"
                   onClick={() =>
                     patchThreadState(threadId, {

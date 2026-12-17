@@ -1,7 +1,11 @@
 import { create } from "zustand";
 
 export type VibePrefillUiOption = "drawer" | "popover" | "inline";
-export type VibeNativePrefixModel = "mistral-medium-latest" | "deepseek-v4-1-flash-1017";
+export type VibeNativePrefixModel =
+  | "mistral-medium-latest"
+  | "deepseek-v4-1-flash-1017"
+  | "mistral-5-0-flash"
+  | "mistral-5-0-nano";
 
 export interface VibeCustomProfile {
   readonly name: string;
