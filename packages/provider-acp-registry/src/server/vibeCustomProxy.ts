@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- hosts a local Node HTTP proxy for Mistral Vibe ACP sessions and reads ~/.vibe-custom profiles synchronously
+import { automaticPrefixModel, nativePrefixModels, type VibeNativePrefixModel } from "@t3tools/shared/vibePrefill";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
@@ -7,11 +8,6 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 export type VibePrefillUiOption = "drawer" | "popover" | "inline";
-export type VibeNativePrefixModel =
-  | "mistral-medium-latest"
-  | "deepseek-v4-1-flash-1017"
-  | "mistral-5-0-flash"
-  | "mistral-5-0-nano";
 
 export interface VibeCustomProfile {
   readonly name: string;
@@ -54,12 +50,7 @@ const DEFAULT_THREAD_STATE: VibeCustomThreadState = {
 };
 
 const VALID_UI_OPTIONS = new Set<VibePrefillUiOption>(["drawer", "popover", "inline"]);
-const VALID_NATIVE_PREFIX_MODELS = new Set<VibeNativePrefixModel>([
-  "mistral-medium-latest",
-  "deepseek-v4-1-flash-1017",
-  "mistral-5-0-flash",
-  "mistral-5-0-nano",
-]);
+const VALID_NATIVE_PREFIX_MODELS = new Set(nativePrefixModels.map((model) => model.id));
 const PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]*$/;
 const RESERVED_PROFILE_NAMES = new Set(["list", "custom", "default"]);
 
@@ -573,8 +564,7 @@ export function rewriteMistralChatCompletionBody(
   }
 
   // 2. Reasoning + optional reply-opener prefill injection
-  // - Native prefix ON: routes to the selected native model with real prefix: true
-  // - Native prefix OFF: stays on normal model (synthetic think tool-call workaround for Mistral Large 4)
+  // Flash and Nano always use native prefixes, even with an old thread override.
   const prefill = state.reasoningPrefill.trim();
   const replyPrefill = state.replyPrefill.trim().length > 0 ? state.replyPrefill : "";
   const lastMsg = nextMessages.length > 0 ? nextMessages[nextMessages.length - 1] : null;
@@ -600,8 +590,9 @@ export function rewriteMistralChatCompletionBody(
       });
     }
 
-    if (state.nativePrefixEnabled) {
-      const targetModel = state.nativePrefixModel;
+    const targetModel =
+      automaticPrefixModel(modelName) ?? (state.nativePrefixEnabled ? state.nativePrefixModel : null);
+    if (targetModel) {
       payload.model = targetModel;
       modelName = targetModel;
 

@@ -94,8 +94,6 @@ export function ComposerControlsBar(props: {
   modelPickerIconClassName: string | undefined;
   getModelDisabledReason: ChatComposerProps["getModelDisabledReason"];
   vibeCustomThreadId?: string | null;
-  vibeCurrentEffort?: string | null;
-  onSwitchVibeEffortLow?: (() => void) | undefined;
 }) {
   const {
     environmentId,
@@ -286,11 +284,7 @@ export function ComposerControlsBar(props: {
           />
           <ComposerVibeThoughtControl
             threadId={props.vibeCustomThreadId}
-            selectedModel={selectedModel}
-            currentEffort={props.vibeCurrentEffort ?? null}
-            onSwitchEffortLow={props.onSwitchVibeEffortLow}
             size={controlSize}
-            hidden={composerControlsHidden}
           />
         </>
       ) : null}

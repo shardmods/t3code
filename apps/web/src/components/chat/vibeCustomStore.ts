@@ -1,11 +1,7 @@
+import type { VibeNativePrefixModel } from "@t3tools/shared/vibePrefill";
 import { create } from "zustand";
 
 export type VibePrefillUiOption = "drawer" | "popover" | "inline";
-export type VibeNativePrefixModel =
-  | "mistral-medium-latest"
-  | "deepseek-v4-1-flash-1017"
-  | "mistral-5-0-flash"
-  | "mistral-5-0-nano";
 
 export interface VibeCustomProfile {
   readonly name: string;
@@ -208,8 +204,7 @@ export const useVibeCustomStore = create<VibeCustomStoreState>((set, get) => ({
           drawerOpenByThread:
             prev.drawerOpenByThread[threadId] === undefined &&
             (nextState.reasoningPrefill.trim().length > 0 ||
-              (nextState.replyPrefill ?? "").trim().length > 0) &&
-            nextState.uiOption !== "popover"
+              (nextState.replyPrefill ?? "").trim().length > 0)
               ? { ...prev.drawerOpenByThread, [threadId]: true }
               : prev.drawerOpenByThread,
         };

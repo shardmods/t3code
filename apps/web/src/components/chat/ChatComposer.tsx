@@ -365,7 +365,6 @@ import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
 import {
   ComposerVibePrefillBanner,
-  ComposerVibePrefillInlineStrip,
   useEnsureVibeCustomSynced,
 } from "./ComposerVibeCustom";
 import { isMistralVibeSelection, useVibeCustomStore } from "./vibeCustomStore";
@@ -3291,8 +3290,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
         getModelDisabledReason={getModelDisabledReason}
         vibeCustomThreadId={vibeCustomThreadId}
-        vibeCurrentEffort={vibeCurrentEffort}
-        onSwitchVibeEffortLow={switchVibeEffortLow}
       />
     </RuntimeModeLimitsTargetContext>
   );
@@ -4615,7 +4612,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               selectedModel={selectedModel}
               currentEffort={vibeCurrentEffort}
               onSwitchEffortLow={switchVibeEffortLow}
-              composerCollapsedMobile={isComposerCollapsedMobile}
             />
           ) : null}
           <ReadAloudBar />
@@ -4676,14 +4672,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               composerProviderState.composerSurfaceClassName,
             )}
           >
-            {vibeCustomEnabled && vibeCustomThreadId && !isComposerCollapsedMobile ? (
-              <ComposerVibePrefillInlineStrip
-                threadId={vibeCustomThreadId}
-                selectedModel={selectedModel}
-                currentEffort={vibeCurrentEffort}
-                onSwitchEffortLow={switchVibeEffortLow}
-              />
-            ) : null}
             {showCollapsedMobilePromptRow ? (
               <div className="flex items-center justify-between gap-2 px-3 py-2">
                 <button

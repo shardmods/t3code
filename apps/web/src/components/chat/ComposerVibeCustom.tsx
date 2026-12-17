@@ -1,6 +1,8 @@
+import { automaticPrefixModel, nativePrefixModels } from "@t3tools/shared/vibePrefill";
 import {
   BrainIcon,
   CheckIcon,
+  ChevronDownIcon,
   CopyIcon,
   PencilIcon,
   PinIcon,
@@ -21,16 +23,7 @@ import {
   isMistralLarge4Model,
   useVibeCustomStore,
   type VibeCustomProfile,
-  type VibeNativePrefixModel,
-  type VibePrefillUiOption,
 } from "./vibeCustomStore";
-
-const NATIVE_PREFIX_MODELS: ReadonlyArray<{ id: VibeNativePrefixModel; label: string }> = [
-  { id: "mistral-5-0-flash", label: "Mistral 5 Flash" },
-  { id: "mistral-5-0-nano", label: "Mistral 5 Nano" },
-  { id: "mistral-medium-latest", label: "Medium 3.5" },
-  { id: "deepseek-v4-1-flash-1017", label: "DeepSeek V4.1" },
-];
 
 const KNOWN_VIBE_TOOLS: ReadonlyArray<string> = [
   "bash",
@@ -53,12 +46,6 @@ function suggestCloneName(baseName: string, existingNames: ReadonlySet<string>):
   return `${baseName}-${Date.now().toString().slice(-4)}`;
 }
 
-const UI_OPTIONS: ReadonlyArray<{ id: VibePrefillUiOption; label: string }> = [
-  { id: "drawer", label: "Drawer" },
-  { id: "popover", label: "Popover" },
-  { id: "inline", label: "Inline" },
-];
-
 export function useEnsureVibeCustomSynced(threadId: string | null, enabled: boolean) {
   const loadProfiles = useVibeCustomStore((s) => s.loadProfiles);
   const loadThreadState = useVibeCustomStore((s) => s.loadThreadState);
@@ -70,259 +57,6 @@ export function useEnsureVibeCustomSynced(threadId: string | null, enabled: bool
       void loadThreadState(threadId);
     }
   }, [enabled, threadId, loadProfiles, loadThreadState]);
-}
-
-function PrefillEditorBody(props: {
-  readonly threadId: string;
-  readonly selectedModel: string;
-  readonly currentEffort: string | null;
-  readonly onSwitchEffortLow?: (() => void) | undefined;
-  readonly onHide?: (() => void) | undefined;
-  readonly compact?: boolean;
-}) {
-  const { threadId, selectedModel, currentEffort, onSwitchEffortLow, onHide, compact = false } =
-    props;
-  const threadState = useVibeCustomStore(
-    (s) => s.threadStates[threadId] ?? EMPTY_VIBE_CUSTOM_THREAD_STATE,
-  );
-  const uiOption = useVibeCustomStore((s) => s.uiOption);
-  const patchThreadState = useVibeCustomStore((s) => s.patchThreadState);
-  const setUiOption = useVibeCustomStore((s) => s.setUiOption);
-
-  const hasAnyPrefill =
-    threadState.reasoningPrefill.trim().length > 0 ||
-    (threadState.replyPrefill ?? "").trim().length > 0;
-  const nativePrefixOn = Boolean(threadState.nativePrefixEnabled);
-  const nativePrefixModel = threadState.nativePrefixModel ?? "mistral-medium-latest";
-  const normalizedEffort = (currentEffort ?? "").toLowerCase();
-  const showLowEffortNudge =
-    !nativePrefixOn &&
-    isMistralLarge4Model(selectedModel) &&
-    hasAnyPrefill &&
-    normalizedEffort !== "" &&
-    normalizedEffort !== "low";
-
-  return (
-    <div className={cn("flex flex-col gap-2", compact ? "p-1" : "px-3 py-2")}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-xs font-medium text-primary">
-          <BrainIcon className="size-3.5 shrink-0" />
-          <span>Thought prefill</span>
-          {threadState.reasoningPrefillPinned ? (
-            <span className="rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
-              Pinned
-            </span>
-          ) : null}
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* Scope toggle: This turn vs Pin */}
-          <div
-            className="inline-flex flex-wrap items-center rounded-md border border-border/70 bg-background/60 p-0.5 text-[11px]"
-            role="group"
-            aria-label="Prefill scope"
-          >
-            <button
-              type="button"
-              onClick={() =>
-                patchThreadState(threadId, { reasoningPrefillPinned: false })
-              }
-              className={cn(
-                "rounded px-1.5 py-0.5 transition-colors",
-                !threadState.reasoningPrefillPinned
-                  ? "bg-accent font-medium text-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              This turn
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                patchThreadState(threadId, { reasoningPrefillPinned: true })
-              }
-              className={cn(
-                "inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors",
-                threadState.reasoningPrefillPinned
-                  ? "bg-accent font-medium text-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <PinIcon className="size-2.5" />
-              Pin
-            </button>
-          </div>
-
-          {/* Live layout option switcher */}
-          <div
-            className="inline-flex items-center rounded-md border border-border/70 bg-background/60 p-0.5 text-[10.5px]"
-            role="group"
-            aria-label="Prefill UI layout"
-            title="Switch reasoning prefill UI style"
-          >
-            {UI_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setUiOption(threadId, opt.id)}
-                className={cn(
-                  "rounded px-1.5 py-0.5 transition-colors",
-                  uiOption === opt.id
-                    ? "bg-primary/15 font-medium text-primary"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          {hasAnyPrefill ? (
-            <button
-              type="button"
-              onClick={() =>
-                patchThreadState(threadId, {
-                  reasoningPrefill: "",
-                  replyPrefill: "",
-                  reasoningPrefillPinned: false,
-                })
-              }
-              className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
-              title="Clear thought and reply prefill"
-            >
-              Clear
-            </button>
-          ) : null}
-
-          {onHide ? (
-            <button
-              type="button"
-              onClick={onHide}
-              className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-              aria-label="Hide thought prefill"
-            >
-              <XIcon className="size-3.5" />
-            </button>
-          ) : null}
-        </div>
-      </div>
-
-      <textarea
-        value={threadState.reasoningPrefill}
-        onChange={(e) =>
-          patchThreadState(
-            threadId,
-            { reasoningPrefill: e.target.value },
-            { debounceMs: 180 },
-          )
-        }
-        rows={compact ? 3 : 2}
-        placeholder="Steer Mistral Large 4's opening thought for this reply…"
-        className="w-full resize-none rounded-lg border border-border/60 bg-background/50 px-2.5 py-1.5 text-xs italic leading-relaxed text-foreground placeholder:text-muted-foreground/70 focus:border-primary/60 focus:outline-none"
-      />
-
-      <div className="flex items-center gap-2">
-        <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
-          Start reply with
-        </span>
-        <input
-          type="text"
-          value={threadState.replyPrefill ?? ""}
-          onChange={(e) =>
-            patchThreadState(
-              threadId,
-              { replyPrefill: e.target.value },
-              { debounceMs: 180 },
-            )
-          }
-          placeholder='optional, e.g. "Actually yes, "'
-          className="h-7 min-w-0 flex-1 rounded-md border border-border/60 bg-background/50 px-2 text-xs text-foreground placeholder:text-muted-foreground/70 focus:border-primary/60 focus:outline-none"
-        />
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={nativePrefixOn}
-            onClick={() =>
-              patchThreadState(threadId, {
-                nativePrefixEnabled: !nativePrefixOn,
-              })
-            }
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-medium transition-colors",
-              nativePrefixOn
-                ? "border-primary/50 bg-primary/15 text-primary"
-                : "border-border/70 bg-background/50 text-muted-foreground hover:text-foreground",
-            )}
-            title="Use the selected model for turns with a thought or reply prefill"
-          >
-            <span
-              className={cn(
-                "size-1.5 rounded-full",
-                nativePrefixOn ? "bg-primary" : "bg-muted-foreground/50",
-              )}
-            />
-            Native prefix: {nativePrefixOn ? "On" : "Off"}
-          </button>
-
-          {nativePrefixOn ? (
-            <div
-              className="inline-flex flex-wrap items-center rounded-md border border-border/70 bg-background/60 p-0.5 text-[11px]"
-              role="group"
-              aria-label="Native prefix model"
-            >
-              {NATIVE_PREFIX_MODELS.map((m) => (
-                <button
-                  key={m.id}
-                  aria-pressed={nativePrefixModel === m.id}
-                  type="button"
-                  onClick={() =>
-                    patchThreadState(threadId, {
-                      nativePrefixModel: m.id,
-                    })
-                  }
-                  className={cn(
-                    "rounded px-2 py-0.5 transition-colors",
-                    nativePrefixModel === m.id
-                      ? "bg-primary/15 font-medium text-primary"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <span className="text-muted-foreground">
-              Normal model (tool workaround on Large 4)
-            </span>
-          )}
-        </div>
-      </div>
-
-      {showLowEffortNudge ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/25 bg-primary/8 px-2.5 py-1.5 text-[11.5px] text-foreground/90">
-          <span>
-            Auto-using <strong>Low</strong> effort for this prefill on Mistral Large 4 (thread is{" "}
-            <strong>{currentEffort}</strong>).
-          </span>
-          {onSwitchEffortLow ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              onClick={onSwitchEffortLow}
-              className="h-6 px-2 text-[11px] font-medium"
-            >
-              Set thread to Low
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
-  );
 }
 
 /**
@@ -719,219 +453,167 @@ export function ComposerVibeProfileControl(props: {
   );
 }
 
-/**
- * Thought prefill trigger pill in the composer footer.
- * In "popover" mode it opens a Popover directly above the pill;
- * in "drawer" and "inline" modes it toggles the attached drawer or inline composer strip.
- */
-export function ComposerVibeThoughtControl(props: {
+export function ComposerVibeThoughtControl({
+  threadId,
+  size,
+}: {
   readonly threadId: string;
-  readonly selectedModel: string;
-  readonly currentEffort: string | null;
-  readonly onSwitchEffortLow?: (() => void) | undefined;
   readonly size: ComposerControlSize;
-  readonly hidden?: boolean;
 }) {
-  const { threadId, selectedModel, currentEffort, onSwitchEffortLow, size, hidden = false } = props;
-  const uiOption = useVibeCustomStore((s) => s.uiOption);
-  const drawerOpen = useVibeCustomStore((s) => Boolean(s.drawerOpenByThread[threadId]));
-  const setDrawerOpen = useVibeCustomStore((s) => s.setDrawerOpen);
-  const toggleDrawerOpen = useVibeCustomStore((s) => s.toggleDrawerOpen);
-  const threadState = useVibeCustomStore(
-    (s) => s.threadStates[threadId] ?? EMPTY_VIBE_CUSTOM_THREAD_STATE,
-  );
-
-  const hasPrefill =
-    threadState.reasoningPrefill.trim().length > 0 ||
-    (threadState.replyPrefill ?? "").trim().length > 0;
-  const isActive = drawerOpen || hasPrefill;
-
-  const triggerContents = (
-    <>
-      <BrainIcon className="size-3.5 shrink-0" />
-      <span data-composer-control-label>Thought</span>
-      {hasPrefill ? (
-        <span className="size-1.5 rounded-full bg-primary" aria-hidden="true" />
-      ) : null}
-    </>
-  );
-
-  if (uiOption !== "popover") {
-    return (
-      <ComposerControl
-        size={size}
-        aria-pressed={isActive}
-        onClick={() => toggleDrawerOpen(threadId)}
-        className={cn(
-          isActive && "bg-primary/12 text-primary hover:bg-primary/18 hover:text-primary",
-        )}
-        title="Prefill Mistral reasoning / opening thought"
-      >
-        {triggerContents}
-      </ComposerControl>
-    );
-  }
+  const open = useVibeCustomStore((s) => Boolean(s.drawerOpenByThread[threadId]));
+  const toggle = useVibeCustomStore((s) => s.toggleDrawerOpen);
+  const active = useVibeCustomStore((s) => {
+    const state = s.threadStates[threadId];
+    return Boolean(state?.reasoningPrefill.trim() || state?.replyPrefill?.trim());
+  });
 
   return (
-    <Popover
-      open={drawerOpen && !hidden}
-      onOpenChange={(nextOpen) => setDrawerOpen(threadId, nextOpen)}
+    <ComposerControl
+      size={size}
+      aria-expanded={open}
+      aria-label="Thought and reply prefill"
+      onClick={() => toggle(threadId)}
+      className={cn((open || active) && "bg-primary/10 text-primary")}
+      title="Thought and reply prefill"
     >
-      <PopoverTrigger
-        render={
-          <ComposerControl
-            size={size}
-            aria-pressed={isActive}
-            className={cn(
-              isActive && "bg-primary/12 text-primary hover:bg-primary/18 hover:text-primary",
-            )}
-            title="Prefill Mistral reasoning / opening thought"
-          />
-        }
-      >
-        {triggerContents}
-      </PopoverTrigger>
-      <PopoverPopup side="top" align="end" className="w-96 max-w-[calc(100vw-2rem)] p-2">
-        <PrefillEditorBody
-          threadId={threadId}
-          selectedModel={selectedModel}
-          currentEffort={currentEffort}
-          onSwitchEffortLow={onSwitchEffortLow}
-          onHide={() => setDrawerOpen(threadId, false)}
-          compact
-        />
-      </PopoverPopup>
-    </Popover>
+      <BrainIcon className="size-3.5 shrink-0" />
+      <span data-composer-control-label>Prefill</span>
+      {active && <span className="size-1.5 rounded-full bg-primary" aria-hidden="true" />}
+    </ComposerControl>
   );
 }
 
-/**
- * Attached drawer (Option A: "drawer") or collapsed pinned indicator strip (all modes).
- * Also renders Option C ("inline") fallback if mobile composer surface is collapsed.
- * Mounts inside <ComposerBanner.Column> right above the composer card.
- */
-export function ComposerVibePrefillBanner(props: {
+export function ComposerVibePrefillBanner({
+  threadId,
+  selectedModel,
+  currentEffort,
+  onSwitchEffortLow,
+}: {
   readonly threadId: string;
   readonly selectedModel: string;
   readonly currentEffort: string | null;
   readonly onSwitchEffortLow?: (() => void) | undefined;
-  readonly composerCollapsedMobile?: boolean;
 }) {
-  const {
-    threadId,
-    selectedModel,
-    currentEffort,
-    onSwitchEffortLow,
-    composerCollapsedMobile = false,
-  } = props;
-  const uiOption = useVibeCustomStore((s) => s.uiOption);
-  const drawerOpen = useVibeCustomStore((s) => Boolean(s.drawerOpenByThread[threadId]));
-  const setDrawerOpen = useVibeCustomStore((s) => s.setDrawerOpen);
-  const patchThreadState = useVibeCustomStore((s) => s.patchThreadState);
-  const threadState = useVibeCustomStore(
+  const open = useVibeCustomStore((s) => Boolean(s.drawerOpenByThread[threadId]));
+  const setOpen = useVibeCustomStore((s) => s.setDrawerOpen);
+  const patch = useVibeCustomStore((s) => s.patchThreadState);
+  const state = useVibeCustomStore(
     (s) => s.threadStates[threadId] ?? EMPTY_VIBE_CUSTOM_THREAD_STATE,
   );
+  const pinned = state.reasoningPrefillPinned;
+  const thought = state.reasoningPrefill;
+  const reply = state.replyPrefill ?? "";
+  const summary = thought.trim() || reply.trim();
+  if (!open && !summary) return null;
 
-  const hasPrefill =
-    threadState.reasoningPrefill.trim().length > 0 ||
-    (threadState.replyPrefill ?? "").trim().length > 0;
-  const pinnedSummary = [
-    threadState.reasoningPrefill.trim(),
-    (threadState.replyPrefill ?? "").trim()
-      ? `→ "${(threadState.replyPrefill ?? "").trim()}"`
-      : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const clear = () =>
+    patch(threadId, { reasoningPrefill: "", replyPrefill: "", reasoningPrefillPinned: false });
+  const pinLabel = pinned ? "Unpin prefill" : "Pin prefill for future turns";
+  const iconButton =
+    "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
+  const field =
+    "w-full min-w-0 bg-transparent text-[13px] leading-5 text-foreground outline-none placeholder:text-muted-foreground/70";
+  const automatic = automaticPrefixModel(selectedModel);
+  const showLow = !automatic && !state.nativePrefixEnabled && isMistralLarge4Model(selectedModel)
+    && summary && currentEffort && currentEffort.toLowerCase() !== "low";
 
-  // Option A expanded attached drawer (or Option C fallback when mobile composer is collapsed)
-  if ((uiOption === "drawer" || (uiOption === "inline" && composerCollapsedMobile)) && drawerOpen) {
-    return (
-      <ComposerBanner.Attachment data-vibe-prefill-drawer="true">
-        <ComposerBanner.Root variant="default" className="p-0">
-          <PrefillEditorBody
-            threadId={threadId}
-            selectedModel={selectedModel}
-            currentEffort={currentEffort}
-            onSwitchEffortLow={onSwitchEffortLow}
-            onHide={() => setDrawerOpen(threadId, false)}
-          />
-        </ComposerBanner.Root>
-      </ComposerBanner.Attachment>
-    );
-  }
-
-  // Collapsed pinned indicator (when editor is closed in ANY mode and a pinned prefill is active)
-  if (hasPrefill && threadState.reasoningPrefillPinned && !drawerOpen) {
-    return (
-      <ComposerBanner.Attachment data-vibe-prefill-pinned-strip="true">
-        <ComposerBanner.Root variant="info" className="px-3 py-1.5">
-          <div className="flex w-full items-center justify-between gap-2 text-xs">
+  return (
+    <ComposerBanner.Attachment data-vibe-prefill-drawer={open}>
+      <ComposerBanner.Root className="px-3 py-1.5">
+        {!open ? (
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setDrawerOpen(threadId, true)}
-              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+              onClick={() => setOpen(threadId, true)}
+              className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left"
             >
-              <PinIcon className="size-3 shrink-0 text-primary" />
-              <span className="shrink-0 font-medium text-primary">Pinned thought:</span>
-              <span className="truncate italic text-muted-foreground">
-                {pinnedSummary}
-              </span>
+              {pinned ? <PinIcon className="size-3.5 shrink-0 text-primary" /> : <BrainIcon className="size-3.5 shrink-0" />}
+              <span className="shrink-0 font-medium">{pinned ? "Pinned" : "Next reply"}</span>
+              <span className="truncate text-muted-foreground">{summary}</span>
             </button>
-            <button
-              type="button"
-              onClick={() =>
-                patchThreadState(threadId, {
-                  reasoningPrefill: "",
-                  replyPrefill: "",
-                  reasoningPrefillPinned: false,
-                })
-              }
-              className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-              aria-label="Clear pinned thought"
-            >
+            <button type="button" className={iconButton} aria-label="Clear prefill" onClick={clear}>
               <XIcon className="size-3.5" />
             </button>
           </div>
-        </ComposerBanner.Root>
-      </ComposerBanner.Attachment>
-    );
-  }
-
-  return null;
-}
-
-/**
- * Option C ("inline"): renders directly inside the top of the rounded composer surface,
- * right above the main prompt editor.
- */
-export function ComposerVibePrefillInlineStrip(props: {
-  readonly threadId: string;
-  readonly selectedModel: string;
-  readonly currentEffort: string | null;
-  readonly onSwitchEffortLow?: (() => void) | undefined;
-}) {
-  const { threadId, selectedModel, currentEffort, onSwitchEffortLow } = props;
-  const uiOption = useVibeCustomStore((s) => s.uiOption);
-  const drawerOpen = useVibeCustomStore((s) => Boolean(s.drawerOpenByThread[threadId]));
-  const setDrawerOpen = useVibeCustomStore((s) => s.setDrawerOpen);
-
-  if (uiOption !== "inline" || !drawerOpen) {
-    return null;
-  }
-
-  return (
-    <div
-      data-vibe-prefill-inline="true"
-      className="border-b border-dashed border-border/70 bg-muted/25 rounded-t-2xl"
-    >
-      <PrefillEditorBody
-        threadId={threadId}
-        selectedModel={selectedModel}
-        currentEffort={currentEffort}
-        onSwitchEffortLow={onSwitchEffortLow}
-        onHide={() => setDrawerOpen(threadId, false)}
-      />
-    </div>
+        ) : (
+          <div className="flex flex-col gap-1" onKeyDown={(event) => {
+            if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+              event.stopPropagation();
+              setOpen(threadId, false);
+            }
+          }}>
+            <div className="flex items-center gap-1">
+              <BrainIcon className="mr-1 size-3.5 text-muted-foreground" />
+              <span className="mr-auto font-medium">Thought</span>
+              {summary && (
+                <button type="button" onClick={clear} className="px-1.5 text-muted-foreground hover:text-foreground">
+                  Clear
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label={pinLabel}
+                title={pinLabel}
+                aria-pressed={pinned}
+                onClick={() => patch(threadId, { reasoningPrefillPinned: !pinned })}
+                className={cn(iconButton, pinned && "bg-primary/10 text-primary")}
+              >
+                <PinIcon className={cn("size-3.5", pinned && "fill-current")} />
+              </button>
+              <button type="button" className={iconButton} aria-label="Collapse prefill" onClick={() => setOpen(threadId, false)}>
+                <ChevronDownIcon className="size-4" />
+              </button>
+            </div>
+            <textarea
+              aria-label="Thought"
+              rows={2}
+              value={thought}
+              onChange={(e) => patch(threadId, { reasoningPrefill: e.target.value }, { debounceMs: 180 })}
+              placeholder="Give the model a starting thought…"
+              className={cn(field, "max-h-[24dvh] min-h-10 resize-y [field-sizing:content] focus-visible:ring-1 focus-visible:ring-ring/50 rounded")}
+            />
+            <label className="flex items-center gap-3 border-t border-border/60 py-1.5 focus-within:border-primary/60">
+              <span className="shrink-0 font-medium">Reply opener</span>
+              <input
+                value={reply}
+                onChange={(e) => patch(threadId, { replyPrefill: e.target.value }, { debounceMs: 180 })}
+                placeholder="First words of the reply…"
+                className={field}
+              />
+            </label>
+            {!automatic && (
+              <div className="flex flex-wrap items-center gap-2 pb-1 text-muted-foreground">
+                <select
+                  aria-label="Prefill model"
+                  className="max-w-full rounded-md border border-border/70 bg-background px-1.5 py-1 text-xs"
+                  value={state.nativePrefixEnabled ? state.nativePrefixModel : ""}
+                  onChange={(e) => {
+                    const model = nativePrefixModels.find((m) => m.id === e.target.value);
+                    patch(threadId, model
+                      ? { nativePrefixEnabled: true, nativePrefixModel: model.id }
+                      : { nativePrefixEnabled: false });
+                  }}
+                >
+                  <option value="">Current model</option>
+                  <optgroup label="Native prefix">
+                    {nativePrefixModels.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                  </optgroup>
+                </select>
+                {showLow && (
+                  <>
+                    <span>Low effort for this turn</span>
+                    {onSwitchEffortLow && (
+                      <button type="button" className="hover:text-foreground underline" onClick={onSwitchEffortLow}>
+                        Set thread to Low
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </ComposerBanner.Root>
+    </ComposerBanner.Attachment>
   );
 }

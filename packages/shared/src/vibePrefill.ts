@@ -1,0 +1,25 @@
+export const nativePrefixModels = [
+  { id: "mistral-5-0-flash", label: "Mistral 5 Flash" },
+  { id: "mistral-5-0-nano", label: "Mistral 5 Nano" },
+  { id: "mistral-medium-latest", label: "Medium 3.5" },
+  { id: "deepseek-v4-1-flash-1017", label: "DeepSeek V4.1" },
+] as const;
+
+export type VibeNativePrefixModel = (typeof nativePrefixModels)[number]["id"];
+
+export function automaticPrefixModel(model: string | null) {
+  // Accept the canonical IDs and both spellings advertised by Vibe's catalog.
+  const slug = model?.toLowerCase().split("/").at(-1);
+  switch (slug) {
+    case "mistral-5-0-flash":
+    case "mistral-5-flash":
+    case "mistral-flash-5-0":
+      return "mistral-5-0-flash";
+    case "mistral-5-0-nano":
+    case "mistral-5-nano":
+    case "mistral-nano-5-0":
+      return "mistral-5-0-nano";
+    default:
+      return null;
+  }
+}
