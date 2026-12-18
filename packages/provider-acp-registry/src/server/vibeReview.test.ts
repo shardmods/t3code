@@ -107,3 +107,80 @@ it("holds the entire batch, discards tools after a thought edit, and gates the n
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+it("sends the identical native request in either mode, including the opener and stream options", async () => {
+  const home = mkdtempSync(join(tmpdir(), "vibe-parity-"));
+  const requests: string[] = [];
+  const server = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    requests.push(raw);
+    res.setHeader("content-type", "text/event-stream");
+    const send = (delta: unknown, finish_reason: string | null = null) =>
+      res.write(
+        "data: " +
+          JSON.stringify({
+            id: "test",
+            model: "mistral-5-0-flash",
+            created: 1,
+            choices: [{ index: 0, delta, finish_reason }],
+          }) +
+          "\n\n",
+      );
+    for (const text of ["Start", " here"])
+      send({ content: [{ type: "thinking", thinking: [{ type: "text", text }] }] });
+    send({ content: "Color: " });
+    send({
+      tool_calls: [{ index: 0, id: "call1", function: { name: "lookup", arguments: '{"city":' } }],
+    });
+    send({ tool_calls: [{ index: 0, function: { arguments: '"Oslo"}' } }] });
+    send({}, "tool_calls");
+    res.end("data: [DONE]\n\n");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw Error();
+  vi.stubEnv("VIBE_CUSTOM_UPSTREAM", "http://127.0.0.1:" + addr.port);
+  vi.stubEnv("T3CODE_HOME", home);
+  try {
+    const port = await ensureVibeCustomProxyStarted();
+    for (const stepByStep of [false, true]) {
+      const thread = "pair-" + String(stepByStep);
+      saveTurnPrefill(thread, "one", {
+        stepByStep,
+        reasoningPrefill: "Start here",
+        replyPrefill: "Color: ",
+      });
+      beginVibeTurn(thread, "one");
+      const response = fetch("http://127.0.0.1:" + port + "/t/" + thread + "/v1/chat/completions", {
+        method: "POST",
+        headers: { authorization: "Bearer synthetic", "content-type": "application/json" },
+        body: JSON.stringify({
+          stream: true,
+          stream_options: { stream_tool_calls: true, include_usage: true },
+          model: "mistral-5-0-flash",
+          tools: [{ function: { name: "lookup" } }],
+          messages: [{ role: "user", content: "test" }],
+        }),
+      }).then((r) => r.text());
+      if (stepByStep) {
+        await vi.waitFor(() => expect(readReview(thread)?.pending?.tool).toBe("lookup"));
+        const step = readReview(thread)!.pending!;
+        expect(step.text).toBe('{"city":"Oslo"}');
+        expect(decideReview(thread, step.id, "approve", null)).toBeNull();
+      }
+      const out = await response;
+      expect(out.split("Color: ")).toHaveLength(2);
+    }
+    expect(requests[1]).toBe(requests[0]);
+    const sent = JSON.parse(requests[1]!);
+    expect(sent.messages[0]).toEqual({ role: "user", content: "test" });
+    expect(sent.messages[1].prefix).toBe(true);
+    expect(sent.stream).toBe(true);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});

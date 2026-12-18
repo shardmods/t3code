@@ -9,7 +9,6 @@ import {
 type Session = {
   view: VibeReview;
   seed: string;
-  opener: string;
   abort: AbortController;
   resolve?: (text: string | null) => void;
   busy: boolean;
@@ -33,8 +32,7 @@ export function startReview(thread: string, settings: VibeTurnPrefill) {
   if (settings.stepByStep)
     sessions.set(thread, {
       view: { pending: null, history: [], stopped: false },
-      seed: settings.reasoningPrefill,
-      opener: settings.replyPrefill,
+      seed: "",
       abort: new AbortController(),
       busy: false,
     });
@@ -94,44 +92,62 @@ type Input = {
   model: string;
   stream: boolean;
   stream_options?: unknown;
-  messages: { role: string; content: unknown; prefix?: boolean }[];
+  messages: {
+    role: string;
+    content: unknown;
+    prefix?: boolean;
+    tool_calls?: Call[];
+    tool_call_id?: string;
+    name?: string;
+  }[];
   tools?: { function: { name: string } }[];
 };
 
 const thinking = (text: string): Part => ({ type: "thinking", thinking: [{ type: "text", text }] });
 
-export async function reviewCompletion(
+type Prefix = { seed: string; opener: string; echoThought: boolean; echoReply: boolean };
+
+function revisedRequest(input: Input, prefix: Prefix, value: string): Input {
+  const messages = input.messages.slice();
+  const native =
+    messages.at(-1)?.prefix ||
+    automaticPrefixModel(input.model) ||
+    input.model === "mistral-medium-latest" ||
+    input.model === "deepseek-v4-1-flash-1017";
+  const content: Part[] = [thinking(value)];
+  if (prefix.opener) content.push({ type: "text", text: prefix.opener });
+  if (native) {
+    if (messages.at(-1)?.prefix) messages.pop();
+    messages.push({ role: "assistant", prefix: true, content });
+  } else {
+    // Same assistant/tool boundary as ordinary non-native prefill.
+    if (prefix.seed || prefix.opener) messages.splice(-2);
+    const id = "pre" + crypto.randomUUID().slice(0, 6);
+    messages.push(
+      {
+        role: "assistant",
+        content,
+        tool_calls: [{ id, type: "function", function: { name: "think", arguments: "{}" } }],
+      },
+      { role: "tool", tool_call_id: id, name: "think", content: "" },
+    );
+  }
+  return { ...input, messages };
+}
+
+async function reviewCompletion(
   s: Session,
   input: Input,
+  prefix: Prefix,
   send: (body: Input) => Promise<Completion>,
 ) {
-  const messages = input.messages.map((message) => ({ ...message }));
-  const last = messages.findLast((message) => message.role === "user");
-  // A native M5 thinking prefix is closed. Supply the starting point as context
-  // so the first proposal is newly generated, then use native replay for edits.
-  if (last && (s.seed.trim() || s.opener)) {
-    const note =
-      (s.seed.trim() ? "\n\nStarting thought for this turn (continue from here):\n" + s.seed : "") +
-      (s.opener
-        ? "\n\nBegin the final reply with this exact opening, then continue it: " +
-          JSON.stringify(s.opener)
-        : "");
-    last.content = Array.isArray(last.content)
-      ? [...last.content, { type: "text", text: note }]
-      : String(last.content ?? "") + note;
-  }
+  s.seed = prefix.seed;
   let replacement = "";
   for (;;) {
     if (s.view.stopped) return null;
-    const next = messages.slice();
-    const native = automaticPrefixModel(input.model);
-    if (replacement)
-      next.push(
-        native
-          ? { role: "assistant", prefix: true, content: [thinking(replacement)] }
-          : { role: "user", content: "Continue from this corrected thought:\n" + replacement },
-      );
-    const result = await send({ ...input, messages: next, stream: false });
+    const request = replacement ? revisedRequest(input, prefix, replacement) : input;
+    const native = request.messages.at(-1)?.prefix;
+    const result = await send(request);
     if (result.choices.length !== 1) throw Error("Expected one response");
     const message = result.choices[0].message;
     const parts = Array.isArray(message.content)
@@ -141,7 +157,7 @@ export async function reviewCompletion(
         : [];
     const approved: Part[] = [];
     let regenerate = false;
-    let echo = native ? replacement : "";
+    let echo = native ? replacement || prefix.seed : "";
     for (const part of parts) {
       if (part.type === "text") {
         approved.push(part);
@@ -177,7 +193,16 @@ export async function reviewCompletion(
       );
     }
     if (regenerate) continue;
+    if (prefix.echoReply && prefix.opener) {
+      const index = approved.findIndex((p) => p.type === "text");
+      approved.splice(index < 0 ? approved.length : index, 0, {
+        type: "text",
+        text: prefix.opener,
+      });
+    }
     if (replacement && (!native || echo)) approved.unshift(thinking(replacement));
+    else if (!replacement && prefix.echoThought && prefix.seed)
+      approved.unshift(thinking(prefix.seed));
     const calls = message.tool_calls ?? [];
     for (const call of calls) {
       const fn = call.function;
@@ -189,13 +214,6 @@ export async function reviewCompletion(
       fn.arguments = value;
     }
     if (s.view.stopped) return null;
-    if (!calls.length && s.opener) {
-      const first = approved.find((p) => p.type === "text");
-      if (first) {
-        if (!first.text.startsWith(s.opener)) first.text = s.opener + first.text;
-      } else approved.push({ type: "text", text: s.opener });
-      s.opener = "";
-    }
     s.seed = "";
     message.content = approved;
     return result;
@@ -208,6 +226,7 @@ export async function serveReview(
   headers: Record<string, string | string[]>,
   body: Buffer,
   res: ServerResponse,
+  prefix: Prefix,
 ) {
   if (s.busy) {
     res.writeHead(409);
@@ -216,7 +235,7 @@ export async function serveReview(
   }
   s.busy = true;
   const input: Input = JSON.parse(body.toString());
-  delete input.stream_options;
+
   const stream = input.stream;
   const output = (value: unknown) => res.write("data: " + JSON.stringify(value) + "\n\n");
   const disconnect = () => {
@@ -227,19 +246,20 @@ export async function serveReview(
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
   const heartbeat = stream ? setInterval(() => res.write(": waiting\n\n"), 5000) : null;
   try {
-    const result = await reviewCompletion(s, input, async (request) => {
+    const result = await reviewCompletion(s, input, prefix, async (request) => {
       const response = await fetch(url, {
         method: "POST",
         headers: {
           ...Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, String(v)])),
-          accept: "application/json",
         },
         body: JSON.stringify(request),
         signal: s.abort.signal,
         redirect: "error",
       });
       if (!response.ok) throw Error("Mistral HTTP " + response.status);
-      return (await response.json()) as Completion;
+      return response.headers.get("content-type")?.includes("text/event-stream")
+        ? collectStream(await response.text())
+        : ((await response.json()) as Completion);
     });
     if (res.destroyed) return;
     const data: Completion = result ?? {
@@ -290,4 +310,64 @@ export async function serveReview(
     res.off("close", disconnect);
     s.busy = false;
   }
+}
+
+// Preserve the normal upstream stream and its options. Hold all deltas until
+// review so even a partially streamed tool call cannot reach the executor.
+function collectStream(raw: string): Completion {
+  const content: Part[] = [];
+  const calls: Call[] = [];
+  const result: Completion = {
+    id: "",
+    created: 0,
+    model: "",
+    choices: [{ finish_reason: "", message: { role: "assistant", content } }],
+  };
+  const choice = result.choices[0];
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line.startsWith("data:")) continue;
+    const data = line.slice(5).trim();
+    if (data === "[DONE]") break;
+    const frame = JSON.parse(data);
+    if (frame.error || !Array.isArray(frame.choices) || frame.choices.length > 1)
+      throw Error("Invalid response");
+    result.id ||= frame.id;
+    result.model ||= frame.model;
+    result.created ||= frame.created;
+    if (frame.usage) result.usage = frame.usage;
+    const item = frame.choices[0];
+    if (!item) continue;
+    if (item.index && item.index !== 0) throw Error("Unexpected choice");
+    if (item.finish_reason) choice.finish_reason = item.finish_reason;
+    const delta = item.delta;
+    if (!delta) continue;
+    const parts: Part[] =
+      typeof delta.content === "string"
+        ? [{ type: "text", text: delta.content }]
+        : (delta.content ?? []);
+    for (const part of parts) {
+      const last = content.at(-1);
+      if (part.type === "text" && !part.text) continue;
+      if (part.type === "thinking" && last?.type === "thinking")
+        last.thinking.push(...part.thinking);
+      else if (part.type === "text" && last?.type === "text") last.text += part.text;
+      else content.push(part);
+    }
+    for (const chunk of delta.tool_calls ?? []) {
+      const index = chunk.index ?? 0;
+      if (!Number.isInteger(index) || index < 0 || index > calls.length)
+        throw Error("Invalid tool index");
+      const call = (calls[index] ??= {
+        id: "",
+        type: "function",
+        function: { name: "", arguments: "" },
+      });
+      if (chunk.id && chunk.id !== "null") call.id = chunk.id;
+      if (chunk.function?.name) call.function.name = chunk.function.name;
+      call.function.arguments += chunk.function?.arguments ?? "";
+    }
+  }
+  if (!choice.finish_reason || calls.some((call) => !call.id)) throw Error("Incomplete stream");
+  if (calls.length) choice.message.tool_calls = calls;
+  return result;
 }

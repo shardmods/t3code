@@ -613,17 +613,6 @@ export function rewriteMistralChatCompletionBody(
   let echoPrefillThinking = false;
   let echoReplyPrefill = false;
 
-  if (currentReview(threadId)) {
-    const target = automaticPrefixModel(modelName) ?? (state.nativePrefixEnabled ? state.nativePrefixModel : null);
-    if (target) payload.model = target;
-    if (automaticPrefixModel(target) && !["high","max"].includes(String(payload.reasoning_effort))) {
-      payload.reasoning_effort = "low";
-    }
-    payload.messages = nextMessages;
-    return { body: Buffer.from(JSON.stringify(payload)), modified: true, review: true,
-      injectedPrefill, injectedReplyPrefill, echoPrefillThinking, echoReplyPrefill, modelName };
-  }
-
   if ((prefill.length > 0 || replyPrefill.length > 0) && lastRole === "user") {
     const assistantContent: Array<Record<string, unknown>> = [];
     if (prefill.length > 0) {
@@ -730,8 +719,10 @@ export function rewriteMistralChatCompletionBody(
     });
   }
 
+  const review = Boolean(currentReview(threadId));
   if (!modified) {
     return {
+      review,
       body: rawBody,
       modified: false,
       injectedPrefill: null,
@@ -744,6 +735,7 @@ export function rewriteMistralChatCompletionBody(
 
   payload.messages = nextMessages;
   return {
+    review,
     body: Buffer.from(JSON.stringify(payload), "utf8"),
     modified: true,
     injectedPrefill,
@@ -835,7 +827,12 @@ function handleProxyRequest(
     if (rewritten.review) {
       const review = currentReview(threadId);
       if (!review) { res.destroy(); return; }
-      void serveReview(review, targetUrl, headers, body, res);
+      void serveReview(review, targetUrl, headers, body, res, {
+        seed: rewritten.injectedPrefill ?? "",
+        opener: rewritten.injectedReplyPrefill ?? "",
+        echoThought: rewritten.echoPrefillThinking,
+        echoReply: rewritten.echoReplyPrefill,
+      });
       return;
     }
     if (body.length > 0) {
