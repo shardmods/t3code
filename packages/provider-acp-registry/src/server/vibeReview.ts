@@ -237,6 +237,8 @@ export async function serveReview(
   const input: Input = JSON.parse(body.toString());
 
   const stream = input.stream;
+  let upstreamEvents: string | undefined;
+  let originalArgs: string[] = [];
   const output = (value: unknown) => res.write("data: " + JSON.stringify(value) + "\n\n");
   const disconnect = () => {
     if (!res.writableEnded) stop(s);
@@ -257,11 +259,27 @@ export async function serveReview(
         redirect: "error",
       });
       if (!response.ok) throw Error("Mistral HTTP " + response.status);
-      return response.headers.get("content-type")?.includes("text/event-stream")
-        ? collectStream(await response.text())
-        : ((await response.json()) as Completion);
+      // Keep only the latest attempt. A rejected thought invalidates its entire stream.
+      upstreamEvents = undefined;
+      if (!response.headers.get("content-type")?.includes("text/event-stream")) {
+        return (await response.json()) as Completion;
+      }
+      upstreamEvents = await response.text();
+      const parsed = collectStream(upstreamEvents);
+      originalArgs =
+        parsed.choices[0].message.tool_calls?.map((call) => call.function.arguments) ?? [];
+      return parsed;
     });
     if (res.destroyed) return;
+    if (stream && result && upstreamEvents && !prefix.echoThought && !prefix.echoReply) {
+      const edits = new Map<number, string>();
+      result.choices[0].message.tool_calls?.forEach((call, index) => {
+        if (call.function.arguments !== originalArgs[index])
+          edits.set(index, call.function.arguments);
+      });
+      res.end(edits.size ? replaceToolArguments(upstreamEvents, edits) : upstreamEvents);
+      return;
+    }
     const data: Completion = result ?? {
       id: crypto.randomUUID(),
       model: input.model,
@@ -314,6 +332,26 @@ export async function serveReview(
 
 // Preserve the normal upstream stream and its options. Hold all deltas until
 // review so even a partially streamed tool call cannot reach the executor.
+// Only edit the argument fragments for the selected call. Preserve provider
+// framing, thinking metadata and the relative order of text and tool deltas.
+function replaceToolArguments(raw: string, edits: Map<number, string>) {
+  const started = new Set<number>();
+  return raw.replace(/^data:([^\r\n]*)/gm, (line, data: string) => {
+    if (!data.trim() || data.trim() === "[DONE]") return line;
+    const frame = JSON.parse(data);
+    let changed = false;
+    for (const chunk of frame.choices[0]?.delta?.tool_calls ?? []) {
+      const index = chunk.index ?? 0;
+      const value = edits.get(index);
+      if (value === undefined || !chunk.function) continue;
+      chunk.function.arguments = started.has(index) ? "" : value;
+      started.add(index);
+      changed = true;
+    }
+    return changed ? "data: " + JSON.stringify(frame) : line;
+  });
+}
+
 function collectStream(raw: string): Completion {
   const content: Part[] = [];
   const calls: Call[] = [];
@@ -324,10 +362,15 @@ function collectStream(raw: string): Completion {
     choices: [{ finish_reason: "", message: { role: "assistant", content } }],
   };
   const choice = result.choices[0];
-  for (const line of raw.split(/\r?\n/)) {
+  let done = false;
+  for (const line of raw.split(/\r\n|[\r\n]/)) {
     if (!line.startsWith("data:")) continue;
     const data = line.slice(5).trim();
-    if (data === "[DONE]") break;
+    if (done) throw Error("Unexpected data after stream end");
+    if (data === "[DONE]") {
+      done = true;
+      continue;
+    }
     const frame = JSON.parse(data);
     if (frame.error || !Array.isArray(frame.choices) || frame.choices.length > 1)
       throw Error("Invalid response");

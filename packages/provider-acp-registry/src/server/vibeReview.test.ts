@@ -144,8 +144,10 @@ it("sends the identical native request in either mode, including the opener and 
   vi.stubEnv("T3CODE_HOME", home);
   try {
     const port = await ensureVibeCustomProxyStarted();
-    for (const stepByStep of [false, true]) {
-      const thread = "pair-" + String(stepByStep);
+    const responses: string[] = [];
+    for (const mode of ["off", "approve", "edit"]) {
+      const stepByStep = mode !== "off";
+      const thread = "pair-" + mode;
       saveTurnPrefill(thread, "one", {
         stepByStep,
         reasoningPrefill: "Start here",
@@ -167,11 +169,20 @@ it("sends the identical native request in either mode, including the opener and 
         await vi.waitFor(() => expect(readReview(thread)?.pending?.tool).toBe("lookup"));
         const step = readReview(thread)!.pending!;
         expect(step.text).toBe('{"city":"Oslo"}');
-        expect(decideReview(thread, step.id, "approve", null)).toBeNull();
+        expect(
+          decideReview(thread, step.id, mode, mode === "edit" ? '{"city":"Bergen"}' : null),
+        ).toBeNull();
       }
       const out = await response;
+      responses.push(out);
       expect(out.split("Color: ")).toHaveLength(2);
     }
+    expect(responses[1]).toBe(responses[0]);
+    expect(responses[2]).not.toContain("Oslo");
+    expect(responses[2]).toContain("Bergen");
+    const nonToolEvents = (s: string) =>
+      s.split("\n").filter((line) => !line.includes('"tool_calls":['));
+    expect(nonToolEvents(responses[2]!)).toEqual(nonToolEvents(responses[0]!));
     expect(requests[1]).toBe(requests[0]);
     const sent = JSON.parse(requests[1]!);
     expect(sent.messages[0]).toEqual({ role: "user", content: "test" });
