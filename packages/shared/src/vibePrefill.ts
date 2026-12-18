@@ -44,7 +44,10 @@ export function turnPrefill(state: VibeTurnPrefill): VibeTurnPrefill {
   };
 }
 
+export type VibeStepKind = "thought" | "response" | "tool";
+
 export interface VibeStep {
+  kind: VibeStepKind;
   id: string;
   number: number;
   tool: string | null;
@@ -54,7 +57,7 @@ export interface VibeStep {
 
 export interface VibeReview {
   pending: VibeStep | null;
-  history: { number: number; tool: string | null; edited: boolean }[];
+  history: { kind: VibeStepKind; number: number; tool: string | null; edited: boolean }[];
   stopped: boolean;
 }
 

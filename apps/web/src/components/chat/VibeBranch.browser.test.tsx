@@ -36,7 +36,7 @@ const runs = [1, 2, 3].map((ordinal) => ({
 }));
 const prefill = { ...EMPTY_VIBE_CUSTOM_THREAD_STATE, reasoningPrefill: "Thought", replyPrefill: "Opening " };
 
-function Edit({ index, finish }: { index: number; finish: (err?: unknown) => void }) {
+function Edit({ index, finish, retry=false }: { retry?:boolean; index: number; finish: (err?: unknown) => void }) {
   const { branchVibeTurn } = useTimelineRewind({
     environmentId, routeThreadRef: ref, routeThreadKey: key, currentRouteThreadKeyRef: { current: key },
     activeThread: source, serverProjection: { ...projection, runs, turnItems: [], visibleTurnItems: [] },
@@ -49,7 +49,7 @@ function Edit({ index, finish }: { index: number; finish: (err?: unknown) => voi
   return <button type="button" onClick={() => void branchVibeTurn({
     message: { id: run.userMessageId, role: "user", text: "Edited prompt", runId: run.id,
       createdAt: "", updatedAt: "", streaming: false },
-    prefill,
+    prefill,retry,
   }).then(() => finish(), finish)}>Edit</button>;
 }
 
@@ -77,3 +77,25 @@ for (const index of [0, 1]) {
     }
   });
 }
+
+it("starts a retry only in the fork and saves its prefill before sending", async()=>{
+ const done=Promise.withResolvers<void>();
+ const snapshots:{threadId:string;messageId:string;patch:typeof prefill}[]=[];
+ vi.stubGlobal("fetch",async(_:unknown,init:RequestInit)=>{
+   const data=JSON.parse(String(init.body));
+   if(data.messageId)snapshots.push(data);
+   return Response.json({state:prefill});
+ });
+ try{
+  mocks.dispatch.mockClear();
+  await using screen=await render(<Edit index={1} retry finish={e=>e?done.reject(e):done.resolve()}/>,{router:'/'+environmentId+'/'+threadId});
+  await screen.getByRole("button",{name:"Edit"}).click();
+  await done.promise;
+  expect(mocks.dispatch).toHaveBeenCalledTimes(2);
+  const fork=mocks.dispatch.mock.calls[0]![0].input.targetThreadId!;
+  expect(fork).not.toBe(threadId);
+  expect(snapshots[0]).toMatchObject({threadId:fork,patch:{reasoningPrefill:"Thought",replyPrefill:"Opening "}});
+  expect(mocks.dispatch.mock.calls[1]![0].input).toMatchObject({threadId:fork,message:{messageId:snapshots[0]!.messageId,text:"Edited prompt"}});
+  expect(screen.router!.state.location.pathname).toBe('/'+environmentId+'/'+fork);
+ }finally{vi.unstubAllGlobals();}
+});

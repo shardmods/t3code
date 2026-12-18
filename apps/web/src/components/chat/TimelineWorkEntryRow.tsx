@@ -320,7 +320,7 @@ function ReasoningTraceEntry({
             lineBreaks
           />
           {!isStreaming && ctx.threadRef?.threadId ? (
-            <div className="mt-1.5 flex items-center gap-2" onClick={stopRowToggle}>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2" onClick={stopRowToggle}>
               {entry.runId && <VibeEditButton target={{ kind: "thought", runId: entry.runId, text }} />}
               <button
                 type="button"

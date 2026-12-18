@@ -1,5 +1,5 @@
 import { validToolInput, type VibeReview } from "@t3tools/shared/vibePrefill";
-import { BrainIcon, WrenchIcon } from "lucide-react";
+import { BrainIcon, WrenchIcon, MessageSquareIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ComposerBanner } from "./ComposerBanner";
 import { cn } from "~/lib/utils";
@@ -44,7 +44,7 @@ export function VibeReviewCard({ threadId, running }: { threadId: string; runnin
   const step = review?.pending;
   const stale = draft && draft.id !== step?.id;
   const invalid = draft && (!draft.text.trim() || (step?.tool && !validToolInput(draft.text)));
-  async function decide(action: "approve" | "edit" | "stop") {
+  async function decide(action: "approve" | "edit" | "retry" | "stop") {
     if (!step || busy || stale) return;
     setBusy(true);
     setError("");
@@ -68,7 +68,8 @@ export function VibeReviewCard({ threadId, running }: { threadId: string; runnin
   }
   if (!review && !draft && !(offline && running)) return null;
   if (!running && !draft && !step && !review?.history.length && !review?.stopped) return null;
-  const Icon = step?.tool ? WrenchIcon : BrainIcon;
+  const response = step?.kind === "response";
+  const Icon = step?.tool ? WrenchIcon : response ? MessageSquareIcon : BrainIcon;
   const secondary = "rounded-lg px-3 py-2 font-medium hover:bg-accent disabled:opacity-50";
   const primary =
     "rounded-lg bg-primary px-3 py-2 font-medium text-primary-foreground disabled:opacity-50";
@@ -96,7 +97,7 @@ export function VibeReviewCard({ threadId, running }: { threadId: string; runnin
               <div className="mt-1 max-h-24 overflow-auto">
                 {review.history.map((item) => (
                   <div key={item.number}>
-                    Step {item.number} · {item.tool ?? "Thought"} ·{" "}
+                    Step {item.number} · {item.tool ?? (item.kind === "response" ? "Response" : "Thought")} ·{" "}
                     {item.edited ? "Edited" : "Approved"}
                   </div>
                 ))}
@@ -131,21 +132,21 @@ export function VibeReviewCard({ threadId, running }: { threadId: string; runnin
               <div className="flex items-center gap-2 font-medium" role="status">
                 <Icon className="size-4 shrink-0 text-primary" />
                 <span className="truncate">
-                  Step {step.number} · {step.tool ? "Tool call · " + step.tool : "Thought"}
+                  Step {step.number} · {step.tool ? "Tool call · " + step.tool : response ? "Response" : "Thought"}
                 </span>
                 <span className="ml-auto shrink-0 text-muted-foreground">Paused</span>
               </div>
               <div className="max-h-[34dvh] overflow-auto rounded-xl border border-border/70 bg-background/70 p-3 text-[13px] leading-5">
                 {step.seed && (
                   <div className="mb-2 border-l-2 border-primary/50 pl-2 whitespace-pre-wrap wrap-anywhere text-muted-foreground">
-                    <span className="font-medium text-primary">Your thought · </span>
+                    <span className="font-medium text-primary">{response ? "Reply opener" : "Your thought"} · </span>
                     {step.seed}
                   </div>
                 )}
                 {draft ? (
                   <textarea
                     autoFocus
-                    aria-label={step.tool ? "Tool arguments" : "Replacement thought"}
+                    aria-label={step.tool ? "Tool arguments" : response ? "Replacement response" : "Replacement thought"}
                     className={cn(
                       "block min-h-24 w-full resize-y bg-transparent outline-none [field-sizing:content]",
                       step.tool && "font-mono",
@@ -167,10 +168,10 @@ export function VibeReviewCard({ threadId, running }: { threadId: string; runnin
                   {invalid
                     ? step.tool
                       ? "Enter a valid JSON object."
-                      : "Enter a thought."
+                      : response ? "Enter a response." : "Enter a thought."
                     : step.tool
                       ? "Only these arguments will be sent to Vibe."
-                      : "Mistral will generate a new response from your edit."}
+                      : response ? "Your edit will replace the proposed response." : "Mistral will generate a new response from your edit."}
                 </p>
               )}
               {error && (
@@ -178,7 +179,7 @@ export function VibeReviewCard({ threadId, running }: { threadId: string; runnin
                   {error}
                 </p>
               )}
-              <div className="flex flex-wrap items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1 [&_button]:px-2">
                 <button
                   type="button"
                   className={cn(secondary, "mr-auto text-destructive")}
@@ -187,6 +188,9 @@ export function VibeReviewCard({ threadId, running }: { threadId: string; runnin
                 >
                   Stop
                 </button>
+                {!draft && <button type="button" disabled={busy || offline} className={secondary}
+                  title="Discard this proposal and regenerate the pending response"
+                  onClick={()=>void decide("retry")}>Retry</button>}
                 <button
                   type="button"
                   className={cn(secondary, "border border-border")}

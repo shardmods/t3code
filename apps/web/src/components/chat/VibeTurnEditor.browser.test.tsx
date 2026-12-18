@@ -23,7 +23,7 @@ for (const kind of ["user", "thought", "reply"] as const) {
           <VibeEditButton target={kind === "user" ? {kind, messageId} : {kind, runId, text: "Existing answer"}} />
         </VibeEditHost>, { router: false },
       );
-      await screen.getByRole("button").click();
+      await screen.getByRole("button", {name:kind==="thought"?"Edit thought":kind==="reply"?"Edit reply":"Rewrite in a branch"}).click();
       const field = (name: string) => page.getByRole("textbox", { name });
       await expect.element(field("Your message")).toHaveValue("Prompt");
       await expect.element(field("Thought")).toHaveValue(kind === "thought" ? "Existing answer" : pair.reasoningPrefill);
@@ -43,3 +43,16 @@ for (const kind of ["user", "thought", "reply"] as const) {
     }
   });
 }
+
+it("retries the chosen thought with the original prompt and reply opener",async()=>{
+ const branch=vi.fn(async(_draft:VibeBranchDraft)=>{});
+ vi.stubGlobal("fetch",async()=>Response.json({prefill:pair}));
+ try{
+  await using screen=await render(<VibeEditHost enabled threadId="source" branch={branch} resolve={()=>({
+    id:messageId,runId,role:"user",text:"Prompt",streaming:false,createdAt:"",updatedAt:""
+  })}><VibeEditButton target={{kind:"thought",runId,text:"Selected"}}/></VibeEditHost>,{router:false});
+  await screen.getByRole("button",{name:"Retry from thought"}).click();
+  await expect.poll(()=>branch.mock.calls.length).toBe(1);
+  expect(branch.mock.calls[0]![0]).toMatchObject({retry:true,message:{text:"Prompt"},prefill:{reasoningPrefill:"Selected",replyPrefill:pair.replyPrefill}});
+ }finally{vi.unstubAllGlobals();}
+});

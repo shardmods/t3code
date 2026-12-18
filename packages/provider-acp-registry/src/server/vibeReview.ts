@@ -3,14 +3,17 @@ import {
   automaticPrefixModel,
   validToolInput,
   type VibeReview,
+  type VibeStepKind,
   type VibeTurnPrefill,
 } from "@t3tools/shared/vibePrefill";
 
+const retry = Symbol("retry");
+type Decision = string | null | typeof retry;
+
 type Session = {
   view: VibeReview;
-  seed: string;
   abort: AbortController;
-  resolve?: (text: string | null) => void;
+  resolve?: (text: Decision) => void;
   busy: boolean;
 };
 const sessions = new Map<string, Session>();
@@ -32,7 +35,6 @@ export function startReview(thread: string, settings: VibeTurnPrefill) {
   if (settings.stepByStep)
     sessions.set(thread, {
       view: { pending: null, history: [], stopped: false },
-      seed: "",
       abort: new AbortController(),
       busy: false,
     });
@@ -46,11 +48,22 @@ export function decideReview(thread: string, id: unknown, action: unknown, edit:
     stop(s);
     return null;
   }
+  if (action === "retry") {
+    s.view.pending = null;
+    s.resolve(retry);
+    delete s.resolve;
+    return null;
+  }
   if (action !== "approve" && action !== "edit") return "Unknown decision.";
   const value = action === "edit" ? edit : step.text;
   if (typeof value !== "string" || !value.trim()) return "Enter a replacement.";
   if (step.tool && !validToolInput(value)) return "Arguments must be a JSON object.";
-  s.view.history.push({ number: step.number, tool: step.tool, edited: value !== step.text });
+  s.view.history.push({
+    kind: step.kind,
+    number: step.number,
+    tool: step.tool,
+    edited: value !== step.text,
+  });
   if (s.view.history.length > 100) s.view.history.shift();
   s.view.pending = null;
   s.resolve(value);
@@ -58,14 +71,15 @@ export function decideReview(thread: string, id: unknown, action: unknown, edit:
   return null;
 }
 
-function ask(s: Session, tool: string | null, text: string) {
+function ask(s: Session, kind: VibeStepKind, text: string, tool: string | null = null, seed = "") {
   if (s.view.stopped || s.resolve) throw Error("Review unavailable");
-  return new Promise<string | null>((resolve) => {
+  return new Promise<Decision>((resolve) => {
     s.resolve = resolve;
     s.view.pending = {
       id: crypto.randomUUID(),
       number: (s.view.history.at(-1)?.number ?? 0) + 1,
-      seed: tool ? "" : s.seed,
+      kind,
+      seed,
       tool,
       text,
     };
@@ -141,9 +155,16 @@ async function reviewCompletion(
   prefix: Prefix,
   send: (body: Input) => Promise<Completion>,
 ) {
-  s.seed = prefix.seed;
+  const before = s.view.history.at(-1)?.number ?? 0;
+  // A retry rejects the entire unexecuted batch. Only approved thoughts can be
+  // replayed as an assistant prefix. Never carry over a pending tool call.
+  function discardBatch() {
+    s.view.history = s.view.history.filter(
+      (item) => item.number <= before || item.kind === "thought",
+    );
+  }
   let replacement = "";
-  for (;;) {
+  generate: for (;;) {
     if (s.view.stopped) return null;
     const request = replacement ? revisedRequest(input, prefix, replacement) : input;
     const native = request.messages.at(-1)?.prefix;
@@ -156,10 +177,33 @@ async function reviewCompletion(
         ? [{ type: "text" as const, text: message.content }]
         : [];
     const approved: Part[] = [];
-    let regenerate = false;
+    let opener = native ? prefix.opener : "";
+    const approvedThought = () =>
+      approved
+        .flatMap((part) =>
+          part.type === "thinking" ? part.thinking.map((chunk) => chunk.text) : [],
+        )
+        .join("");
+    function retryGeneration() {
+      const thought = approvedThought();
+      if (thought && thought !== prefix.seed) replacement = thought;
+      discardBatch();
+    }
     let echo = native ? replacement || prefix.seed : "";
     for (const part of parts) {
       if (part.type === "text") {
+        const seed = opener && part.text.startsWith(opener) ? opener : "";
+        opener = "";
+        const proposed = part.text.slice(seed.length);
+        if (proposed.trim()) {
+          const value = await ask(s, "response", proposed, null, seed);
+          if (value === null) return null;
+          if (value === retry) {
+            retryGeneration();
+            continue generate;
+          }
+          part.text = seed + value;
+        }
         approved.push(part);
         continue;
       }
@@ -176,8 +220,12 @@ async function reviewCompletion(
         echo = "";
       }
       if (!text.trim()) continue;
-      const value = await ask(s, null, text);
+      const value = await ask(s, "thought", text, null, replacement || prefix.seed);
       if (value === null) return null;
+      if (value === retry) {
+        retryGeneration();
+        continue generate;
+      }
       if (value !== text) {
         replacement = [
           ...approved
@@ -185,14 +233,14 @@ async function reviewCompletion(
             .flatMap((p) => p.thinking.map((t) => t.text)),
           value,
         ].join("\n");
-        regenerate = true;
-        break;
+        discardBatch();
+        continue generate;
       }
       approved.push(
         text === part.thinking.map((chunk) => chunk.text).join("") ? part : thinking(value),
       );
     }
-    if (regenerate) continue;
+
     if (prefix.echoReply && prefix.opener) {
       const index = approved.findIndex((p) => p.type === "text");
       approved.splice(index < 0 ? approved.length : index, 0, {
@@ -209,15 +257,26 @@ async function reviewCompletion(
       if (!fn.name || !input.tools?.some((t) => t.function.name === fn.name))
         throw Error("Undeclared tool");
       const raw = typeof fn.arguments === "string" ? fn.arguments : JSON.stringify(fn.arguments);
-      const value = await ask(s, fn.name, raw);
+      const value = await ask(s, "tool", raw, fn.name);
       if (value === null) return null;
+      if (value === retry) {
+        retryGeneration();
+        continue generate;
+      }
       fn.arguments = value;
     }
     if (s.view.stopped) return null;
-    s.seed = "";
+
     message.content = approved;
     return result;
   }
+}
+
+function replyText(result: Completion) {
+  const content = result.choices[0].message.content;
+  return Array.isArray(content)
+    ? content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("")
+    : (content ?? "");
 }
 
 export async function serveReview(
@@ -239,6 +298,7 @@ export async function serveReview(
   const stream = input.stream;
   let upstreamEvents: string | undefined;
   let originalArgs: string[] = [];
+  let originalText = "";
   const output = (value: unknown) => res.write("data: " + JSON.stringify(value) + "\n\n");
   const disconnect = () => {
     if (!res.writableEnded) stop(s);
@@ -266,12 +326,20 @@ export async function serveReview(
       }
       upstreamEvents = await response.text();
       const parsed = collectStream(upstreamEvents);
+      originalText = replyText(parsed);
       originalArgs =
         parsed.choices[0].message.tool_calls?.map((call) => call.function.arguments) ?? [];
       return parsed;
     });
     if (res.destroyed) return;
-    if (stream && result && upstreamEvents && !prefix.echoThought && !prefix.echoReply) {
+    if (
+      stream &&
+      result &&
+      upstreamEvents &&
+      replyText(result) === originalText &&
+      !prefix.echoThought &&
+      !prefix.echoReply
+    ) {
       const edits = new Map<number, string>();
       result.choices[0].message.tool_calls?.forEach((call, index) => {
         if (call.function.arguments !== originalArgs[index])

@@ -14,11 +14,12 @@ export type EditTarget =
   | { kind: "thought" | "reply"; runId: RunId; text: string };
 
 export interface VibeBranchDraft {
+  retry?: boolean;
   message: ChatMessage;
   prefill: VibeTurnPrefill;
 }
 
-const EditContext = createContext<((target: EditTarget) => void) | null>(null);
+const EditContext = createContext<((target: EditTarget, retry?: boolean) => void) | null>(null);
 
 export function useVibeEditing() { return use(EditContext) !== null; }
 
@@ -28,6 +29,12 @@ export function VibeEditButton({ target }: { target: EditTarget }) {
   const label = target.kind === "user" ? "Rewrite in a branch" :
     target.kind === "thought" ? "Edit thought" : "Edit reply";
   return (
+    <>
+    {target.kind==="thought" && <Button type="button" size="xs" variant="outline"
+      title="Regenerate in a new branch using this thought" aria-label="Retry from thought"
+      onClick={(event)=>{event.stopPropagation();edit(target,true);}}>
+      <GitForkIcon className="size-3"/> Retry from here
+    </Button>}
     <Button type="button" size="xs" variant="ghost" title={label} aria-label={label}
       onClick={(event) => {
         event.stopPropagation();
@@ -36,6 +43,7 @@ export function VibeEditButton({ target }: { target: EditTarget }) {
       <PencilIcon className="size-3" />
       {target.kind === "thought" && label}
     </Button>
+    </>
   );
 }
 
@@ -55,7 +63,7 @@ export function VibeEditHost({ enabled, children, threadId, resolve, branch }: {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  async function edit(target: EditTarget) {
+  async function edit(target: EditTarget, retry=false) {
     if (busy) return;
     setError("");
     setBusy(true);
@@ -65,6 +73,11 @@ export function VibeEditHost({ enabled, children, threadId, resolve, branch }: {
       const saved = await readVibeMessage(threadId, message.id);
       const current = useVibeCustomStore.getState().threadStates[threadId];
       const prefill = saved ?? turnPrefill(current ?? EMPTY_VIBE_CUSTOM_THREAD_STATE);
+      if (retry && target.kind === "thought") {
+        await branch({message, retry:true, prefill:{...prefill, reasoningPrefill:target.text,
+          replyPrefill:saved?.replyPrefill ?? ""}});
+        return;
+      }
       setEditor({
         target, message, legacy: !saved,
         prefill: {

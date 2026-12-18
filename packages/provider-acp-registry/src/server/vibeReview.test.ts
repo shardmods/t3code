@@ -195,3 +195,91 @@ it("sends the identical native request in either mode, including the opener and 
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+it("retries thoughts, replies and tools without releasing discarded batches", async () => {
+  const thread = "retry-test";
+  const home = mkdtempSync(join(tmpdir(), "vibe-retry-"));
+  const requests: string[] = [];
+  const server = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    requests.push(raw);
+    const n = requests.length;
+    res.setHeader("content-type", "text/event-stream");
+    const send = (delta: unknown, finish_reason: string | null = null) =>
+      res.write(
+        "data: " +
+          JSON.stringify({
+            id: "r" + n,
+            model: "mistral-5-0-flash",
+            created: 1,
+            choices: [{ index: 0, delta, finish_reason }],
+          }) +
+          "\n\n",
+      );
+    send({
+      content: [
+        { type: "thinking", thinking: [{ type: "text", text: n === 1 ? "Wrong" : "Keep" }] },
+      ],
+    });
+    send({ content: "Draft " + n });
+    if (n < 4)
+      send({
+        tool_calls: [{ id: "call" + n, index: 0, function: { name: "lookup", arguments: "{}" } }],
+      });
+    send({}, n < 4 ? "tool_calls" : "stop");
+    res.end("data: [DONE]\n\n");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw Error();
+  vi.stubEnv("VIBE_CUSTOM_UPSTREAM", "http://127.0.0.1:" + addr.port);
+  vi.stubEnv("T3CODE_HOME", home);
+  try {
+    saveTurnPrefill(thread, "msg", { stepByStep: true });
+    beginVibeTurn(thread, "msg");
+    const port = await ensureVibeCustomProxyStarted();
+    let released = false;
+    const response = fetch("http://127.0.0.1:" + port + "/t/" + thread + "/v1/chat/completions", {
+      method: "POST",
+      headers: { authorization: "Bearer synthetic", "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "mistral-5-0-flash",
+        stream: true,
+        tools: [{ function: { name: "lookup" } }],
+        messages: [{ role: "user", content: "prompt" }],
+      }),
+    })
+      .then((r) => r.text())
+      .then((raw) => {
+        released = true;
+        return raw;
+      });
+    async function decide(kind: string, text: string, action: string) {
+      await vi.waitFor(() => expect(readReview(thread)?.pending?.text).toBe(text));
+      const step = readReview(thread)!.pending!;
+      expect(step.kind).toBe(kind);
+      expect(released).toBe(false);
+      expect(decideReview(thread, step.id, action, "Replaced")).toBeNull();
+      expect(decideReview(thread, step.id, "approve", null)).toBeTruthy();
+    }
+    await decide("thought", "Wrong", "retry");
+    await decide("thought", "Keep", "approve");
+    await decide("response", "Draft 2", "retry");
+    await decide("response", "Draft 3", "approve");
+    await decide("tool", "{}", "retry");
+    await decide("response", "Draft 4", "edit");
+    const out = await response;
+    expect(out).toContain("Replaced");
+    expect(out).not.toMatch(/Wrong|Draft|lookup/);
+    expect(requests[0]).toBe(requests[1]);
+    expect(requests[2]).toContain("Keep");
+    expect(requests[3]).not.toContain("Draft");
+    expect(readReview(thread)?.history.map((x) => x.kind)).toEqual(["thought", "response"]);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
