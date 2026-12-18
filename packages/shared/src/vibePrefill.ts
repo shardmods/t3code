@@ -27,6 +27,7 @@ export function automaticPrefixModel(model: string | null) {
 export interface VibeTurnPrefill {
   readonly reasoningPrefill: string;
   readonly replyPrefill: string;
+  readonly stepByStep?: boolean;
   readonly reasoningPrefillPinned: boolean;
   readonly nativePrefixEnabled: boolean;
   readonly nativePrefixModel: VibeNativePrefixModel;
@@ -36,8 +37,32 @@ export function turnPrefill(state: VibeTurnPrefill): VibeTurnPrefill {
   return {
     reasoningPrefill: state.reasoningPrefill,
     replyPrefill: state.replyPrefill,
+    stepByStep: state.stepByStep === true,
     reasoningPrefillPinned: state.reasoningPrefillPinned,
     nativePrefixEnabled: state.nativePrefixEnabled,
     nativePrefixModel: state.nativePrefixModel,
   };
+}
+
+export interface VibeStep {
+  id: string;
+  number: number;
+  tool: string | null;
+  text: string;
+  seed: string;
+}
+
+export interface VibeReview {
+  pending: VibeStep | null;
+  history: { number: number; tool: string | null; edited: boolean }[];
+  stopped: boolean;
+}
+
+export function validToolInput(text: string) {
+  try {
+    const args = JSON.parse(text);
+    return args !== null && typeof args === "object" && !Array.isArray(args);
+  } catch {
+    return false;
+  }
 }

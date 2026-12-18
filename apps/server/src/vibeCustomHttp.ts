@@ -2,6 +2,8 @@ import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3to
 import {
   adoptDraftVibeCustomState,
   readTurnPrefill,
+  readReview,
+  decideReview,
   saveTurnPrefill,
   getVibeCustomGlobalUiOption,
   getVibeCustomThreadState,
@@ -47,6 +49,32 @@ function parseRequestUrl(request: HttpServerRequest.HttpServerRequest): URL | nu
 }
 
 export const layer = Layer.mergeAll(
+  HttpRouter.add(
+    "GET",
+    "/api/vibe-custom/review",
+    Effect.gen(function* () {
+      if (!(yield* authenticateScope(AuthOrchestrationReadScope)))
+        return jsonResponse({ error: "Unauthorized" }, 401);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      return jsonResponse(readReview(parseRequestUrl(request)?.searchParams.get("threadId") ?? ""));
+    }),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/vibe-custom/review",
+    Effect.gen(function* () {
+      if (!(yield* authenticateScope(AuthOrchestrationOperateScope)))
+        return jsonResponse({ error: "Unauthorized" }, 401);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const body = yield* request.json.pipe(Effect.catch(() => Effect.succeed(null)));
+      if (!body || typeof body !== "object")
+        return jsonResponse({ error: "Invalid decision" }, 400);
+      const { threadId, id, action, text } = body as Record<string, unknown>;
+      if (typeof threadId !== "string") return jsonResponse({ error: "Missing thread" }, 400);
+      const error = decideReview(threadId, id, action, text);
+      return error ? jsonResponse({ error }, 409) : jsonResponse(readReview(threadId));
+    }),
+  ),
   HttpRouter.add(
     "GET",
     "/api/vibe-custom/profiles",

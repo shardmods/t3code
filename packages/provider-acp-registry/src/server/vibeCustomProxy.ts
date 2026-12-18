@@ -1,5 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- hosts a local Node HTTP proxy for Mistral Vibe ACP sessions and reads ~/.vibe-custom profiles synchronously
 import { turnPrefill, type VibeTurnPrefill, automaticPrefixModel, nativePrefixModels, type VibeNativePrefixModel } from "@t3tools/shared/vibePrefill";
+import { startReview, serveReview, currentReview } from "./vibeReview.ts";
+export { readReview, decideReview } from "./vibeReview.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
@@ -23,6 +25,7 @@ export interface VibeCustomThreadState {
   readonly systemPromptOverride: string | null;
   readonly reasoningPrefill: string;
   readonly replyPrefill: string;
+  readonly stepByStep?: boolean;
   readonly reasoningPrefillPinned: boolean;
   readonly nativePrefixEnabled: boolean;
   readonly nativePrefixModel: VibeNativePrefixModel;
@@ -41,6 +44,7 @@ const DEFAULT_THREAD_STATE: VibeCustomThreadState = {
   systemPromptOverride: null,
   reasoningPrefill: "",
   replyPrefill: "",
+  stepByStep: false,
   reasoningPrefillPinned: false,
   nativePrefixEnabled: false,
   nativePrefixModel: "mistral-medium-latest",
@@ -279,6 +283,7 @@ function normalizeThreadState(
         : null,
     reasoningPrefill: typeof raw.reasoningPrefill === "string" ? raw.reasoningPrefill : "",
     replyPrefill: typeof raw.replyPrefill === "string" ? raw.replyPrefill : "",
+    stepByStep: raw.stepByStep === true,
     reasoningPrefillPinned: Boolean(raw.reasoningPrefillPinned),
     nativePrefixEnabled: Boolean(raw.nativePrefixEnabled),
     nativePrefixModel:
@@ -367,6 +372,7 @@ export function readTurnPrefill(threadId: string, messageId: string): VibeTurnPr
 const activePrefills = new Map<string, VibeTurnPrefill>();
 export function beginVibeTurn(threadId: string, messageId: string) {
   const saved = readTurnPrefill(threadId, messageId);
+  startReview(threadId, saved ?? getVibeCustomThreadState(threadId));
   if (saved) activePrefills.set(threadId, saved);
   else activePrefills.delete(threadId);
 }
@@ -497,6 +503,7 @@ export function rewriteMistralChatCompletionBody(
   echoPrefillThinking: boolean;
   echoReplyPrefill: boolean;
   modelName: string | null;
+  review?: boolean;
 } {
   let payload: Record<string, unknown>;
   try {
@@ -605,6 +612,17 @@ export function rewriteMistralChatCompletionBody(
   let injectedReplyPrefill: string | null = null;
   let echoPrefillThinking = false;
   let echoReplyPrefill = false;
+
+  if (currentReview(threadId)) {
+    const target = automaticPrefixModel(modelName) ?? (state.nativePrefixEnabled ? state.nativePrefixModel : null);
+    if (target) payload.model = target;
+    if (automaticPrefixModel(target) && !["high","max"].includes(String(payload.reasoning_effort))) {
+      payload.reasoning_effort = "low";
+    }
+    payload.messages = nextMessages;
+    return { body: Buffer.from(JSON.stringify(payload)), modified: true, review: true,
+      injectedPrefill, injectedReplyPrefill, echoPrefillThinking, echoReplyPrefill, modelName };
+  }
 
   if ((prefill.length > 0 || replyPrefill.length > 0) && lastRole === "user") {
     const assistantContent: Array<Record<string, unknown>> = [];
@@ -813,6 +831,12 @@ function handleProxyRequest(
       if (fallbackKey) {
         headers.authorization = `Bearer ${fallbackKey}`;
       }
+    }
+    if (rewritten.review) {
+      const review = currentReview(threadId);
+      if (!review) { res.destroy(); return; }
+      void serveReview(review, targetUrl, headers, body, res);
+      return;
     }
     if (body.length > 0) {
       headers["content-length"] = String(body.length);

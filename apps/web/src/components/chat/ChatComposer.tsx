@@ -363,6 +363,7 @@ import {
 } from "./preparingComposerImages";
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
+import { VibeReviewCard } from "./VibeReviewCard";
 import {
   ComposerVibePrefillBanner,
   useEnsureVibeCustomSynced,
@@ -4602,6 +4603,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
           <ComposerBannerStack items={shelfItems} />
+          {vibeCustomEnabled && vibeCustomThreadId ? (
+            <VibeReviewCard key={vibeCustomThreadId} threadId={vibeCustomThreadId}
+              running={phase === "running" || phase === "connecting"} />
+          ) : null}
           {vibeCustomEnabled && vibeCustomThreadId ? (
             <ComposerVibePrefillBanner
               threadId={vibeCustomThreadId}

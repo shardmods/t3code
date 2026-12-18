@@ -29,6 +29,12 @@ for (const model of ["mistral-5-0-flash", "mistral-5-nano", "mistral-large-4-0"]
       await page.getByRole("textbox", { name: "Thought" }).fill("Use blue");
       await page.getByRole("textbox", { name: "Reply opener" }).fill("Color: ");
       await page.getByRole("button", { name: "Pin prefill for future turns" }).click();
+      const mode = page.getByRole("switch", { name: "Step-by-step" });
+      await mode.click();
+      await expect.element(mode).toHaveAttribute("aria-checked", "true");
+      useVibeCustomStore.getState().consumeOneShotLocalPrefill(model);
+      await page.getByRole("button", { name: /Pinned/ }).click();
+      await expect.element(mode).toHaveAttribute("aria-checked", "true");
       const panel = page.getByTestId("narrow").element();
       expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
       await page.getByRole("button", { name: "Collapse prefill" }).click();

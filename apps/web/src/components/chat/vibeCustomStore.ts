@@ -17,6 +17,7 @@ export interface VibeCustomThreadState {
   readonly systemPromptOverride: string | null;
   readonly reasoningPrefill: string;
   readonly replyPrefill: string;
+  readonly stepByStep?: boolean;
   readonly reasoningPrefillPinned: boolean;
   readonly nativePrefixEnabled: boolean;
   readonly nativePrefixModel: VibeNativePrefixModel;
@@ -30,6 +31,7 @@ export const EMPTY_VIBE_CUSTOM_THREAD_STATE: VibeCustomThreadState = {
   systemPromptOverride: null,
   reasoningPrefill: "",
   replyPrefill: "",
+  stepByStep: false,
   reasoningPrefillPinned: false,
   nativePrefixEnabled: false,
   nativePrefixModel: "mistral-medium-latest",
@@ -287,12 +289,13 @@ export const useVibeCustomStore = create<VibeCustomStoreState>((set, get) => ({
   consumeOneShotLocalPrefill: (threadId) => {
     const current = get().threadStates[threadId];
     const hasAny =
-      Boolean(current?.reasoningPrefill.trim()) ||
+      current?.stepByStep || Boolean(current?.reasoningPrefill.trim()) ||
       Boolean((current?.replyPrefill ?? "").trim());
+    if (current?.stepByStep && current.reasoningPrefillPinned) get().setDrawerOpen(threadId, false);
     if (!current || current.reasoningPrefillPinned || !hasAny) {
       return;
     }
-    void sendThreadPatch(threadId, { reasoningPrefill: "", replyPrefill: "" });
+    void sendThreadPatch(threadId, { stepByStep: false, reasoningPrefill: "", replyPrefill: "" });
     set((prev) => ({
       threadStates: {
         ...prev.threadStates,
@@ -300,6 +303,7 @@ export const useVibeCustomStore = create<VibeCustomStoreState>((set, get) => ({
           ...current,
           lastInjectedPrefill: current.reasoningPrefill.trim() || current.replyPrefill.trim(),
           lastInjectedAt: Date.now(),
+          stepByStep: false,
           reasoningPrefill: "",
           replyPrefill: "",
         },

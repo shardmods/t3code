@@ -463,9 +463,10 @@ export function ComposerVibeThoughtControl({
 }) {
   const open = useVibeCustomStore((s) => Boolean(s.drawerOpenByThread[threadId]));
   const toggle = useVibeCustomStore((s) => s.toggleDrawerOpen);
+  const step = useVibeCustomStore((s) => s.threadStates[threadId]?.stepByStep);
   const active = useVibeCustomStore((s) => {
     const state = s.threadStates[threadId];
-    return Boolean(state?.reasoningPrefill.trim() || state?.replyPrefill?.trim());
+    return Boolean(state?.stepByStep || state?.reasoningPrefill.trim() || state?.replyPrefill?.trim());
   });
 
   return (
@@ -478,7 +479,7 @@ export function ComposerVibeThoughtControl({
       title="Thought and reply prefill"
     >
       <BrainIcon className="size-3.5 shrink-0" />
-      <span data-composer-control-label>Prefill</span>
+      <span data-composer-control-label>Prefill{step ? " · Step" : ""}</span>
       {active && <span className="size-1.5 rounded-full bg-primary" aria-hidden="true" />}
     </ComposerControl>
   );
@@ -505,17 +506,17 @@ export function ComposerVibePrefillBanner({
   const thought = state.reasoningPrefill;
   const reply = state.replyPrefill ?? "";
   const summary = [thought.trim(), reply.trim()].filter(Boolean).join("  →  ");
-  if (!open && !summary) return null;
+  if (!open && !summary && !state.stepByStep) return null;
 
   const clear = () =>
-    patch(threadId, { reasoningPrefill: "", replyPrefill: "", reasoningPrefillPinned: false });
+    patch(threadId, { reasoningPrefill: "", replyPrefill: "", stepByStep: false, reasoningPrefillPinned: false });
   const pinLabel = pinned ? "Unpin prefill" : "Pin prefill for future turns";
   const iconButton =
     "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
   const field =
     "w-full min-w-0 bg-transparent text-[13px] leading-5 text-foreground outline-none placeholder:text-muted-foreground/70";
   const automatic = automaticPrefixModel(selectedModel);
-  const showLow = !automatic && !state.nativePrefixEnabled && isMistralLarge4Model(selectedModel)
+  const showLow = !state.stepByStep && !automatic && !state.nativePrefixEnabled && isMistralLarge4Model(selectedModel)
     && summary && currentEffort && currentEffort.toLowerCase() !== "low";
 
   return (
@@ -530,7 +531,7 @@ export function ComposerVibePrefillBanner({
             >
               {pinned ? <PinIcon className="size-3.5 shrink-0 text-primary" /> : <BrainIcon className="size-3.5 shrink-0" />}
               <span className="shrink-0 font-medium">{pinned ? "Pinned" : "Next reply"}</span>
-              <span className="truncate text-muted-foreground">{summary}</span>
+              <span className="truncate text-muted-foreground">{state.stepByStep ? "Step-by-step · " : ""}{summary}</span>
             </button>
             <button type="button" className={iconButton} aria-label="Clear prefill" onClick={clear}>
               <XIcon className="size-3.5" />
@@ -546,7 +547,7 @@ export function ComposerVibePrefillBanner({
             <div className="flex items-center gap-1 pb-1">
               <span className="mr-auto flex items-center gap-1.5 text-xs font-medium">
                 {pinned ? "Pinned" : "This turn"}
-                {automatic && <span className="text-muted-foreground font-normal">· Native</span>}
+                {automatic && !state.stepByStep && <span className="text-muted-foreground font-normal">· Native</span>}
               </span>
               {summary && (
                 <button type="button" onClick={clear} className="px-1.5 text-muted-foreground hover:text-foreground">
@@ -567,6 +568,17 @@ export function ComposerVibePrefillBanner({
                 <ChevronDownIcon className="size-4" />
               </button>
             </div>
+            <button type="button" role="switch" aria-label="Step-by-step" aria-checked={!!state.stepByStep}
+              className={cn("mb-1 flex w-full items-center gap-3 rounded-xl border border-border/60 px-3 py-2 text-left", state.stepByStep && "border-primary/35 bg-primary/5")}
+              onClick={()=>patch(threadId,{stepByStep:!state.stepByStep})}>
+              <span className="flex-1">
+                <span className="block text-xs font-medium">Step-by-step</span>
+                <span className="block text-xs text-muted-foreground">Review each thought and tool call before continuing.</span>
+              </span>
+              <span className={cn("flex h-5 w-9 shrink-0 items-center rounded-full bg-muted-foreground/30 p-0.5",state.stepByStep && "bg-primary")}>
+                <span className={cn("size-4 rounded-full bg-background shadow-sm transition-transform",state.stepByStep && "translate-x-4")}/>
+              </span>
+            </button>
             <div className="grid min-w-0 grid-cols-1 gap-2 pb-2 @lg:grid-cols-2">
               {(["reasoningPrefill", "replyPrefill"] as const).map((key) => {
                 const isThought = key === "reasoningPrefill";
