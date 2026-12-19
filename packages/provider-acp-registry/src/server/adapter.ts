@@ -18,6 +18,7 @@ import {
   makeCopilotSubagentRouting,
 } from "./copilotAcp.ts";
 import { prefersHttpMcpTransport } from "./mcpTransport.ts";
+import { beginVibeTurn, hasVibeCustomSystemPrompt, prepareVibeCustomRuntimeEnv } from "./vibeCustomProxy.ts";
 import {
   defaultInstanceIdForDriver,
   ProviderDriverKind,
@@ -106,6 +107,88 @@ const hasQuotaReset = Schema.is(
   }),
 );
 
+// Vibe doesn't echo live user IDs to third-party clients. session/load replays them in order.
+export const rewindVibeSession = Effect.fn("Vibe.rewindSession")(function* (input: {
+  readonly runtime: Pick<AcpSessionRuntime.AcpSessionRuntime["Service"], "loadSession" | "request">;
+  readonly sessionId: string;
+  readonly options: AcpSessionRuntime.AcpSessionActivationOptions;
+  readonly kept: string;
+  readonly discarded: ReadonlyArray<string>;
+}) {
+  const { sessionId, runtime } = input;
+  const prompts = new Map<string, string>();
+  let missingId = false;
+  const loaded = yield* runtime.loadSession(sessionId, {
+    ...input.options,
+    onReplay: ({ update }) => {
+      if (update.sessionUpdate !== "user_message_chunk") return;
+      if (!update.messageId) {
+        missingId = true;
+        return;
+      }
+      const text = update.content.type === "text" ? update.content.text : "";
+      prompts.set(update.messageId, (prompts.get(update.messageId) ?? "") + text);
+    },
+  });
+  const promptList = Array.from(prompts);
+  const matchesPrompt = (prompt: string, text: string): boolean => {
+    const runtimeStart = prompt.lastIndexOf("\n\n<runtime_info>");
+    const actual = (runtimeStart < 0 ? prompt : prompt.slice(0, runtimeStart)).trim();
+    const wanted = text.trim();
+    return (
+      wanted.length > 0 &&
+      (actual === wanted ||
+        (actual.startsWith("<external_") && actual.endsWith("\n\n" + wanted)) ||
+        actual.endsWith("\n\nUser message:\n" + wanted) ||
+        actual.endsWith("\n\nUser message:\n" + text + "\n</user_request>") ||
+        actual.endsWith("<user_request>\n" + text + "\n</user_request>"))
+    );
+  };
+  // T3 may prepend instructions, and trailing discarded turns that failed before reaching Vibe
+  // (e.g. openSession errors) won't exist in Vibe's history. Match the longest prefix of
+  // [kept, ...discarded] at the tail of Vibe's replayed prompts.
+  let matchedTail: ReadonlyArray<[string, string]> | null = null;
+  let matchedDiscardedCount = -1;
+  if (loaded.sessionId === sessionId && !missingId && input.discarded.length > 0) {
+    for (let count = input.discarded.length; count >= 0; count--) {
+      const expected = [input.kept, ...input.discarded.slice(0, count)];
+      const tail = promptList.slice(-expected.length);
+      if (
+        tail.length === expected.length &&
+        expected.every((text, index) => matchesPrompt(tail[index]?.[1] ?? "", text))
+      ) {
+        matchedTail = tail;
+        matchedDiscardedCount = count;
+        break;
+      }
+    }
+  }
+  if (matchedTail === null) {
+    return yield* EffectAcpErrors.AcpRequestError.invalidParams(
+      "Vibe history does not match the edit point. No messages were removed.",
+    );
+  }
+  // All discarded turns failed before Vibe ever recorded them — Vibe is already at `kept`.
+  if (matchedDiscardedCount === 0) {
+    return loaded;
+  }
+  const rewindTargetId = matchedTail[1]?.[0];
+  if (!rewindTargetId) {
+    return yield* EffectAcpErrors.AcpRequestError.invalidParams(
+      "Vibe history does not match the edit point. No messages were removed.",
+    );
+  }
+  const result = yield* runtime.request("_rewind/to", {
+    sessionId,
+    messageId: rewindTargetId,
+    restoreFiles: false,
+  });
+  if (typeof result !== "object" || result === null || !("messageContent" in result)) {
+    return yield* EffectAcpErrors.AcpRequestError.invalidParams("Vibe did not confirm the rewind.");
+  }
+  return loaded;
+});
+
 // Mistral Vibe's application rate-limit code, outside ACP.
 const MISTRAL_VIBE_RATE_LIMITED = -31001;
 
@@ -156,6 +239,7 @@ export function acpRegistryPromptFailure(agentId: string, cause: unknown) {
 function makeAcpRegistryRuntime(
   options: AcpRegistryAdapterOptions,
   catalog: AcpRegistrySupport.AcpRegistryCatalog["Service"],
+  isVibe = false,
 ) {
   return (
     input: AcpAdapterRuntimeInput,
@@ -165,7 +249,7 @@ function makeAcpRegistryRuntime(
     ChildProcessSpawner.ChildProcessSpawner | Scope.Scope
   > =>
     Effect.gen(function* () {
-      const { processEnvironment, ...runtimeInput } = input;
+      const { processEnvironment, threadId, ...runtimeInput } = input;
       const resolved = yield* catalog
         .resolve(options.settings, input.cwd, options.environment)
         .pipe(
@@ -177,16 +261,30 @@ function makeAcpRegistryRuntime(
               }),
           ),
         );
+      let mergedEnv: NodeJS.ProcessEnv | undefined =
+        processEnvironment === undefined
+          ? resolved.spawn.env
+          : { ...resolved.spawn.env, ...processEnvironment };
+      if (isVibe && threadId) {
+        mergedEnv = yield* Effect.tryPromise({
+          try: () => prepareVibeCustomRuntimeEnv(threadId, mergedEnv ?? process.env),
+          catch: (cause) =>
+            new EffectAcpErrors.AcpSpawnError({
+              command: options.settings.agentId || ACP_REGISTRY_PROVIDER,
+              cause,
+            }),
+        });
+      }
       const context = yield* Layer.build(
         AcpSessionRuntime.layer({
           ...runtimeInput,
           clientCapabilities: { ...runtimeInput.clientCapabilities, plan: {} },
           spawn:
-            processEnvironment === undefined
+            mergedEnv === undefined
               ? resolved.spawn
               : {
                   ...resolved.spawn,
-                  env: { ...resolved.spawn.env, ...processEnvironment },
+                  env: mergedEnv,
                 },
           ...(options.settings.authMethodId ? { authMethodId: options.settings.authMethodId } : {}),
           customModels: readCustomModelEntries(options.settings.customModels).map(
@@ -278,13 +376,25 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
     copilotRouting !== undefined || prefersHttpMcpTransport(options.settings);
   const flavor: AcpAdapterFlavor = {
     driver: ACP_REGISTRY_PROVIDER,
-    // Cancelling a Copilot prompt also kills the background agents it started.
-    capabilities: isCopilot
+    ...(isVibe ? { rewindSession: rewindVibeSession } : {}),
+    capabilities: isVibe
       ? {
           ...AcpProviderCapabilities,
-          turns: { ...AcpProviderCapabilities.turns, supportsSteeringByInterruptRestart: false },
+          checkpointing: {
+            ...AcpProviderCapabilities.checkpointing,
+            providerCanRollbackConversation: true,
+          },
         }
-      : AcpProviderCapabilities,
+      : isCopilot
+        ? // Cancelling a Copilot prompt also kills the background agents it started.
+          {
+            ...AcpProviderCapabilities,
+            turns: {
+              ...AcpProviderCapabilities.turns,
+              supportsSteeringByInterruptRestart: false,
+            },
+          }
+        : AcpProviderCapabilities,
     customModels: readCustomModelEntries(options.settings.customModels).map((entry) => entry.slug),
     compactViaAdvertisedCommand: true,
     // Claude Code has native ToolSearch; Copilot uses dynamic tools/list_changed; other ACP agents defer via tool_search/tool_call.
@@ -313,7 +423,13 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
                 ),
             ),
         }),
-    ...(isVibe ? { registerExtensions: registerMistralVibeAcpExtensions } : {}),
+    ...(isVibe
+      ? {
+          registerExtensions: registerMistralVibeAcpExtensions,
+          onPromptPrepared: beginVibeTurn,
+          shouldSkipT3Instructions: hasVibeCustomSystemPrompt,
+        }
+      : {}),
     // Both take effect only when the agent negotiates ACP v2.
     followAgentWorkState: true,
     extractSubagentSessionEvent: extractAcpSubagentSessionEvent,
@@ -358,7 +474,7 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
           alwaysSetModel: true,
         }),
     mcpOverHttp: useHttpMcpServers,
-    makeRuntime: options.makeRuntime ?? makeAcpRegistryRuntime(runtimeOptions, catalog),
+    makeRuntime: options.makeRuntime ?? makeAcpRegistryRuntime(runtimeOptions, catalog, isVibe),
     ...(runtimeCoordinator === undefined
       ? {}
       : {

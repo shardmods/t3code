@@ -781,6 +781,8 @@ export type ProviderAdapterRollbackTarget =
       readonly checkpointId: CheckpointId;
       readonly appRunOrdinal: number;
       readonly providerTurn: OrchestrationV2ProviderTurn;
+      /** Native rewind anchors on the first discarded prompt, not the last kept turn. */
+      readonly rewindPrompts?: ReadonlyArray<string>;
       readonly message?: Pick<OrchestrationV2ConversationMessage, "role" | "text" | "attachments">;
     };
 

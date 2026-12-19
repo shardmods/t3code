@@ -296,6 +296,7 @@ const NATIVE_GOAL_TERMINAL_MARKER = /<!--\s*GOAL_(?:COMPLETE|CANCELLED)\s*-->/;
 
 export interface AcpAdapterRuntimeInput {
   readonly cwd: string;
+  readonly threadId?: ThreadId;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
   readonly extraRoots?: ReadonlyArray<string>;
   readonly mcpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
@@ -479,6 +480,13 @@ export interface AcpApprovalPresentation {
 }
 
 export interface AcpAdapterFlavor {
+  readonly rewindSession?: (input: {
+    readonly runtime: AcpSessionRuntime.AcpSessionRuntime["Service"];
+    readonly sessionId: string;
+    readonly options: AcpSessionRuntime.AcpSessionActivationOptions;
+    readonly kept: string;
+    readonly discarded: ReadonlyArray<string>;
+  }) => Effect.Effect<AcpSessionRuntime.AcpSessionRuntimeStartResult, EffectAcpErrors.AcpError>;
   readonly buildAttachmentPrompt?: (input: {
     readonly text: string;
     readonly attachments: ReadonlyArray<ChatAttachment>;
@@ -866,6 +874,9 @@ export interface AcpAdapterFlavor {
   readonly sessionCarriesPullRequestLinking?: (
     initializeResult: EffectAcpSchema.InitializeResponse,
   ) => boolean;
+  /** True when a thread uses a custom system prompt and should omit T3's injected prompt instructions. */
+  readonly onPromptPrepared?: (threadId: ThreadId, messageId: MessageId) => void;
+  readonly shouldSkipT3Instructions?: (threadId: ThreadId) => boolean;
 }
 
 /**
@@ -4122,6 +4133,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         ): AcpAdapterRuntimeInput => {
           return {
             cwd: sessionCwd,
+            threadId: input.threadId,
             runtimePolicy: input.runtimePolicy,
             ...(input.runtimePolicy.workspace === undefined
               ? {}
@@ -11594,7 +11606,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             deliveredContext,
             isNativeSlashCommand,
           );
-          const text = isNativeSlashCommand
+          flavor.onPromptPrepared?.(turnInput.threadId, turnInput.message.messageId);
+          const skipT3Instructions = flavor.shouldSkipT3Instructions?.(turnInput.threadId) === true;
+          const text = isNativeSlashCommand || skipT3Instructions
             ? messageText
             : t3AcpPromptWithInstructions({
                 prompt: messageText,
@@ -11622,6 +11636,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const runtimeInstructionsDigest = runtimeInstructionDigest(runtimeInstructions);
           // The agent keeps its own history, so resend only after compaction or when the text changes.
           const sendRuntimeInstructions =
+            !skipT3Instructions &&
             !isNativeSlashCommand &&
             (compactionMarker !== undefined ||
               delivered?.runtimeInstructions?.landed !== true ||
@@ -13783,12 +13798,37 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     });
                   }
                   itemIdentityVersion = 2;
-                  prepareTerminalEnvironment(
-                    yield* readSessionTerminalEnvironment(rollbackInput.providerThread.appThreadId),
-                  );
-                  const replacement = yield* startFreshSession(
-                    rollbackInput.providerThread.appThreadId,
-                  ).pipe(Effect.retry({ times: 1 }));
+                  const { providerThread, target } = rollbackInput;
+                  const threadId = providerThread.appThreadId;
+                  let replacement: AcpSessionRuntime.AcpSessionRuntimeStartResult;
+                  if (flavor.rewindSession !== undefined && target.type === "provider_turn") {
+                    const sessionId = yield* nativeThreadId(driver, providerThread);
+                    const discarded = target.rewindPrompts;
+                    if (!canLoadSession || !discarded?.length || !target.message?.text) {
+                      return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                        driver,
+                        detail:
+                          "Cannot verify the native rewind boundary. The conversation was left unchanged.",
+                      });
+                    }
+                    yield* restartRuntimeAfterTeardownIfRequired(threadId);
+                    const mcp = yield* readSessionMcpContext(threadId);
+                    prepareTerminalEnvironment(mcp.processEnvironment, sessionId);
+                    // Never retry a destructive extension request or substitute a summary on failure.
+                    replacement = yield* flavor.rewindSession({
+                      runtime,
+                      sessionId,
+                      options: acpMcpActivation(mcp),
+                      kept: target.message.text,
+                      discarded,
+                    });
+                    yield* commitReplacementSession(threadId, replacement);
+                  } else {
+                    prepareTerminalEnvironment(yield* readSessionTerminalEnvironment(threadId));
+                    replacement = yield* startFreshSession(threadId).pipe(
+                      Effect.retry({ times: 1 }),
+                    );
+                  }
                   const now = yield* DateTime.now;
                   const { deliveredInstructions: _discarded, ...nativeMetadata } =
                     rollbackInput.providerThread.nativeMetadata ?? {};

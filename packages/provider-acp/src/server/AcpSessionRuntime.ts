@@ -187,6 +187,8 @@ export interface AcpSessionRuntimeStartResult {
 }
 
 export interface AcpSessionActivationOptions {
+  /** Observe quarantined history without publishing it as new conversation events. */
+  readonly onReplay?: (notification: EffectAcpSchema.SessionNotification) => void;
   readonly mcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
@@ -646,6 +648,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         // load replays history, so quarantine only the loading session.
         const loadingThisSession =
           Option.isSome(gate) && notification.sessionId === gate.value.sessionId;
+        if (loadingThisSession) gate.value.onReplay?.(notification);
         if (sessionUpdateIsReplay(notification)) {
           return;
         }
@@ -825,10 +828,17 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
 
   const runLoadSession = (
     loadPayload: EffectAcpSchema.LoadSessionRequest,
+    onReplay?: AcpSessionActivationOptions["onReplay"],
   ): Effect.Effect<EffectAcpSchema.LoadSessionResponse, EffectAcpErrors.AcpError> =>
     sessionLoadSemaphore.withPermits(1)(
       Effect.gen(function* () {
-        yield* Ref.set(sessionLoadGateRef, Option.some({ sessionId: loadPayload.sessionId }));
+        yield* Ref.set(
+          sessionLoadGateRef,
+          Option.some({
+            sessionId: loadPayload.sessionId,
+            ...(onReplay === undefined ? {} : { onReplay }),
+          }),
+        );
         yield* logRequest({ method: "session/load", payload: loadPayload, status: "started" });
         const response = yield* acp.agent.loadSession(loadPayload).pipe(
           Effect.timeoutOrElse({
@@ -1386,7 +1396,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             ...sessionSetupFields(started.initializeResult),
             mcpServers: sessionMcpServers(started.initializeResult, activationOptions),
           } satisfies EffectAcpSchema.LoadSessionRequest;
-          return runLoadSession(requestPayload);
+          return runLoadSession(requestPayload, activationOptions?.onReplay);
         }),
         Effect.flatMap((response) => adoptSession(sessionId, response)),
       ),

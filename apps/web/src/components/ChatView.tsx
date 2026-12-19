@@ -40,6 +40,8 @@ import {
   emptyOptimisticUserMessages,
   reconcileOptimisticUserMessages,
 } from "./chat/optimisticUserMessages";
+import { VibeEditHost, type EditTarget } from "./chat/VibeTurnEditor";
+import { isMistralVibeSelection } from "./chat/vibeCustomStore";
 import { useTimelineRewind } from "./chat/useTimelineRewind";
 import { useThreadLifecycle } from "./chat/useThreadLifecycle";
 import { useRightPanelActions } from "./chat/useRightPanelActions";
@@ -3563,7 +3565,12 @@ export default function ChatView(props: ChatViewProps) {
   );
   const openSurfaceInMainView = useOpenSurfaceInMainView(activeThreadRef);
   const sendSideChatStable = useStableCallback(sideChat.open);
-  const { onConfirmRevertStable, onForkFromRunStable, onRevertTimelineTurnStable } =
+  const resolveVibeTurn = useStableCallback((target: EditTarget) => {
+    const id = target.kind === "user" ? target.messageId :
+      serverProjection?.runs.find((run) => run.id === target.runId)?.userMessageId;
+    return timelineMessages.find((message) => message.role === "user" && message.id === id);
+  });
+  const { branchVibeTurn, onConfirmRevertStable, onForkFromRunStable, onRevertTimelineTurnStable } =
     useTimelineRewind({
       environmentId,
       routeThreadRef,
@@ -4314,6 +4321,13 @@ export default function ChatView(props: ChatViewProps) {
               }}
               className="relative flex min-h-0 flex-1 flex-col bg-background"
             >
+              <VibeEditHost
+                key={activeThread.id}
+                enabled={!embedded && canOperateThread && isMistralVibeSelection(activeThread.modelSelection.instanceId, activeThread.modelSelection.model)}
+                threadId={activeThread.id}
+                resolve={resolveVibeTurn}
+                branch={branchVibeTurn}
+              >
               <ThreadWorkspaceMutationIdProvider workspace={threadWorkspace}>
                 <ThreadTimeline
                   turnNavigationRef={turnNavigationRef}
@@ -4433,6 +4447,7 @@ export default function ChatView(props: ChatViewProps) {
                     : { historyControls: threadHistoryControls })}
                 />
               </ThreadWorkspaceMutationIdProvider>
+              </VibeEditHost>
 
               {showScrollToBottom && !isThreadFindActive && (
                 <ScrollToEndButton

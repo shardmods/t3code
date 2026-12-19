@@ -1,3 +1,5 @@
+import type { VibeBranchDraft } from "./VibeTurnEditor";
+import { EMPTY_VIBE_CUSTOM_THREAD_STATE, isMistralVibeSelection, readVibeMessage, prepareVibeMessage, seedVibeBranch, useVibeCustomStore } from "./vibeCustomStore";
 import { useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -18,7 +20,7 @@ import {
 import { readLocalApi } from "../../localApi";
 import { findRevertCheckpoint } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { type ChatMessage } from "../../types";
-import { newThreadId } from "~/lib/utils";
+import { newMessageId, newThreadId } from "~/lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { threadEnvironment } from "../../state/threads";
@@ -30,7 +32,8 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { rewindToMessage } from "./chatViewSend";
-import { makeThreadErrorSetter } from "../ChatView.logic";
+import { startAttachmentUpload, awaitAttachmentUploads, getUploadedAttachments } from "../../lib/attachmentUploadQueue";
+import { makeThreadErrorSetter, withMessageContext } from "../ChatView.logic";
 interface TimelineRewindInput {
   readonly environmentId: EnvironmentId;
   readonly routeThreadRef: ScopedThreadRef;
@@ -90,6 +93,86 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     reportFailure: false,
   });
 
+  const createThread = useAtomCommand(threadEnvironment.create, { reportFailure: false });
+  const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, {reportFailure:false});
+  const branchVibeTurn = useStableCallback(async ({ message, prefill, retry }: VibeBranchDraft) => {
+    if (!activeThread || !serverProjection || activeEnvironmentUnavailable ||
+        !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
+      throw new Error("Reconnect to the thread before opening a branch.");
+    }
+    const run = serverProjection.runs.find((candidate) => candidate.userMessageId === message.id);
+    if (!run) throw new Error("Open this turn in its original thread to branch from it.");
+    const previous = serverProjection.runs
+      .filter((candidate) => candidate.ordinal < run.ordinal && candidate.providerThreadId &&
+        ["completed", "interrupted", "failed", "cancelled"].includes(candidate.status))
+      .sort((a, b) => b.ordinal - a.ordinal)[0];
+    const base = run.freshContext ? null : previous
+      ? { sourceThreadId: activeThread.id, runId: previous.id }
+      : activeThread.forkedFrom?.type === "run"
+        ? { sourceThreadId: activeThread.forkedFrom.threadId, runId: activeThread.forkedFrom.runId }
+        : null;
+    if (!run.freshContext && !base && run.ordinal > 1 && !serverProjection.runs.some((r) => r.ordinal === 1)) {
+      throw new Error("Load the preceding turns before opening a branch.");
+    }
+    const targetThreadId = newThreadId();
+    const ref = scopeThreadRef(environmentId, targetThreadId);
+    const title = activeThread.title.slice(0, 110) + (retry ? " · retry" : " · edit");
+    const result = base
+      ? await forkThreadFromRun({ environmentId, input: { ...base, targetThreadId, title } })
+      : await createThread({
+          environmentId,
+          input: {
+            threadId: targetThreadId, title, projectId: activeThread.projectId,
+            modelSelection: retry ? run.modelSelection : activeThread.modelSelection, runtimeMode: activeThread.runtimeMode,
+            interactionMode: activeThread.interactionMode, branch: activeThread.branch,
+            worktreePath: activeThread.worktreePath,
+          },
+        });
+    if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+    if (!(await waitForThreadShell(ref))) throw new Error("The branch is still syncing. Check the sidebar.");
+    const restored = await rewindToMessage({
+      branch: true, message, environmentId, threadId: activeThread.id,
+      draftTarget: ref, composerHasPendingAttachments: false, createAssetUrl: createAttachmentAssetUrl,
+    });
+    if (restored.error !== null) throw new Error(restored.error);
+    const source = useVibeCustomStore.getState().threadStates[activeThread.id] ?? EMPTY_VIBE_CUSTOM_THREAD_STATE;
+    await seedVibeBranch(targetThreadId, source, prefill);
+    if (retry) {
+      const draft = useComposerDraftStore.getState().getComposerDraft(ref);
+      const images = [...(draft?.images ?? [])];
+      const files = [...(draft?.files ?? [])];
+      const originals = message.attachments ?? [];
+      const copies = originals.map(original => original.type === "image" ? images.shift() : files.shift());
+      const attachments = copies.filter(copy=>copy !== undefined);
+      if (attachments.length !== originals.length) throw new Error("Could not restore all attachments.");
+      for (const image of attachments) startAttachmentUpload({environmentId,image,draftTarget:ref});
+      await awaitAttachmentUploads(attachments.map(a=>a.id));
+      const uploaded = getUploadedAttachments({environmentId,images:attachments});
+      if (!uploaded) throw new Error("Could not upload the branch attachments.");
+      const ids = new Map(originals.map((a,i)=>[a.id,uploaded[i]!.id]));
+      const context = message.context && {...message.context, records:message.context.records.map(record=>{
+        if ((record.kind==="image" || record.kind==="file") && "attachmentId" in record) {
+          return {...record, attachmentId:ids.get(record.attachmentId) ?? record.attachmentId};
+        }
+        return record;
+      })};
+      const messageId = newMessageId();
+      await prepareVibeMessage(targetThreadId, messageId, {...source,...prefill});
+      const started = await startTurn({environmentId,input:{
+        threadId:targetThreadId, message:{messageId,role:"user",attachments:uploaded,
+          ...withMessageContext({text:message.text,context})},
+        modelSelection:run.modelSelection, runtimeMode:activeThread.runtimeMode,
+        interactionMode:activeThread.interactionMode,
+      }});
+      if (started._tag === "Failure") throw squashAtomCommandFailure(started);
+      useComposerDraftStore.getState().clearComposerContent(ref);
+      useVibeCustomStore.getState().consumeOneShotLocalPrefill(targetThreadId);
+    }
+    if (currentRouteThreadKeyRef.current === routeThreadKey) {
+      await navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) });
+    }
+  });
+
   const onRevertToTurnCount = async (
     turnCount: number,
     messageId: MessageId,
@@ -138,6 +221,14 @@ export function useTimelineRewind(input: TimelineRewindInput) {
       return;
     }
 
+    const selection = activeThread.modelSelection;
+    const saved = isMistralVibeSelection(selection.instanceId, selection.model)
+      ? await readVibeMessage(activeThread.id, messageId).catch(() => undefined)
+      : null;
+    if (saved === undefined) {
+      setThreadError(activeThread.id, "Could not restore the prefills. The conversation is unchanged.");
+      return;
+    }
     useComposerDraftStore.setState((store) => ({
       rewindingThreadKeys: new Set(store.rewindingThreadKeys).add(routeThreadKey),
     }));
@@ -164,6 +255,11 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     if (rewind.error !== null) {
       setThreadError(activeThread.id, rewind.error);
       return;
+    }
+    if (saved) {
+      const store = useVibeCustomStore.getState();
+      store.patchThreadState(activeThread.id, saved);
+      store.setDrawerOpen(activeThread.id, Boolean(saved.reasoningPrefill || saved.replyPrefill));
     }
     if (currentRouteThreadKeyRef.current === routeThreadKey) {
       const nextPrompt = rewind.prompt;
@@ -232,6 +328,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
   };
   const onRevertTimelineTurnStable = useStableCallback(onRevertTimelineTurn);
   return {
+    branchVibeTurn,
     onConfirmRevertStable,
     onForkFromRunStable,
     onRevertTimelineTurnStable,
