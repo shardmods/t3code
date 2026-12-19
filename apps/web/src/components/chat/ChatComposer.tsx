@@ -393,6 +393,12 @@ import {
 } from "./preparingComposerImages";
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
+import { VibeReviewCard } from "./VibeReviewCard";
+import {
+  ComposerVibePrefillBanner,
+  useEnsureVibeCustomSynced,
+} from "./ComposerVibeCustom";
+import { isMistralVibeSelection } from "./vibeCustomStore";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
@@ -3335,6 +3341,48 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     : composerControlsCollapsed
       ? 0
       : expandedControlsIconOnlyBlockCount;
+  const vibeCustomThreadId = activeThread?.id ?? activeThreadId ?? routeThreadRef?.threadId ?? draftId ?? null;
+  const vibeCustomEnabled = isMistralVibeSelection(selectedInstanceId, selectedModel);
+  useEnsureVibeCustomSynced(vibeCustomThreadId, vibeCustomEnabled);
+  const vibeEffortOptionIds = new Set(["thinking", "reasoningEffort", "effort", "thought_level"]);
+  const vibeModelRecord = selectedProviderModels.find((item) => item.slug === selectedModel);
+  const vibeReasoningDescriptor = vibeModelRecord?.capabilities?.optionDescriptors?.find(
+    (opt) => opt.type === "select" && (opt.role === "reasoning" || vibeEffortOptionIds.has(opt.id)),
+  );
+  const vibeReasoningOptionId = vibeReasoningDescriptor?.id ?? "thinking";
+  const vibeDraftEffortValue = composerModelOptions?.[selectedInstanceId]?.find(
+    (opt) => opt.id === vibeReasoningOptionId || vibeEffortOptionIds.has(opt.id),
+  )?.value;
+  const vibeReportedEffortValue = reportedModelSelection?.options?.find(
+    (opt) => opt.id === vibeReasoningOptionId || vibeEffortOptionIds.has(opt.id),
+  )?.value;
+  const vibeDefaultEffortValue =
+    vibeReasoningDescriptor?.type === "select"
+      ? vibeReasoningDescriptor.currentValue ?? vibeReasoningDescriptor.options.find((choice) => choice.isDefault)?.id
+      : undefined;
+  const vibeCurrentEffort =
+    typeof vibeDraftEffortValue === "string"
+      ? vibeDraftEffortValue
+      : typeof vibeReportedEffortValue === "string"
+        ? vibeReportedEffortValue
+        : typeof vibeDefaultEffortValue === "string"
+          ? vibeDefaultEffortValue
+          : null;
+  const switchVibeEffortLow = useStableCallback(() => {
+    const existing = composerModelOptions?.[selectedInstanceId] ?? [];
+    const nextOptions = [
+      ...existing.filter((opt) => opt.id !== vibeReasoningOptionId),
+      { id: vibeReasoningOptionId, value: "low" },
+    ];
+    useComposerDraftStore
+      .getState()
+      .setProviderModelOptions(composerDraftTarget, selectedProvider, nextOptions, {
+        instanceId: selectedInstanceId,
+        model: selectedModel,
+        persistSticky: true,
+      });
+    applyThreadModelPick(composerDraftTarget);
+  });
   const composerControls = (
     <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
       <ComposerControlsBar
@@ -3384,6 +3432,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onModelPickerOpenChange={setIsComposerModelPickerOpen}
         modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
         getModelDisabledReason={getModelDisabledReason}
+        vibeCustomThreadId={vibeCustomThreadId}
       />
     </RuntimeModeLimitsTargetContext>
   );
@@ -4899,6 +4948,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
           <ComposerBannerStack items={shelfItems} />
+          {vibeCustomEnabled && vibeCustomThreadId ? (
+            <VibeReviewCard key={vibeCustomThreadId} threadId={vibeCustomThreadId}
+              running={phase === "running" || phase === "connecting"} />
+          ) : null}
+          {vibeCustomEnabled && vibeCustomThreadId ? (
+            <ComposerVibePrefillBanner
+              threadId={vibeCustomThreadId}
+              selectedModel={selectedModel}
+              currentEffort={vibeCurrentEffort}
+              onSwitchEffortLow={switchVibeEffortLow}
+            />
+          ) : null}
           <ReadAloudBar />
           {showComposerTopDrawer ? (
             <ComposerBanner.Attachment>

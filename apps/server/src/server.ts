@@ -43,6 +43,7 @@ import * as ServerConfig from "./config.ts";
 import packageJson from "../package.json" with { type: "json" };
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
 import * as ServerHttp from "./http.ts";
+import * as VibeCustomHttp from "./vibeCustomHttp.ts";
 import {
   exemptLongUploadsFromRequestTimeout,
   guardHttpResponseWriteErrors,
@@ -1007,6 +1008,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
     ServerHttp.layerOtlpTracesProxyRoute,
     ServerHttp.layerDesktopReadinessProofRoute,
+    VibeCustomHttp.layer,
     ServerHttp.layerAssetRoute,
     ServerHttp.layerAttachmentUploadRoute,
     GuestHttp.layer,

@@ -29,6 +29,11 @@ import {
   ComposerPickerFooter,
   describeComposerEffort,
 } from "./ComposerModelEffort";
+import {
+  ComposerVibeProfileControl,
+  ComposerVibeThoughtControl,
+} from "./ComposerVibeCustom";
+import { isMistralVibeSelection } from "./vibeCustomStore";
 import type { useComposerProviderModel } from "./useComposerProviderModel";
 import { resolveComposerControlsOwnership } from "./composerControlsOwnership";
 
@@ -88,6 +93,7 @@ export function ComposerControlsBar(props: {
   onModelPickerOpenChange: (open: boolean) => void;
   modelPickerIconClassName: string | undefined;
   getModelDisabledReason: ChatComposerProps["getModelDisabledReason"];
+  vibeCustomThreadId?: string | null;
 }) {
   const {
     environmentId,
@@ -269,6 +275,19 @@ export function ComposerControlsBar(props: {
   ) : (
     <>
       {composerModelPicker}
+      {props.vibeCustomThreadId && isMistralVibeSelection(selectedInstanceId, selectedModel) ? (
+        <>
+          <ComposerVibeProfileControl
+            threadId={props.vibeCustomThreadId}
+            size={controlSize}
+            hidden={composerControlsHidden}
+          />
+          <ComposerVibeThoughtControl
+            threadId={props.vibeCustomThreadId}
+            size={controlSize}
+          />
+        </>
+      ) : null}
 
       <>
         {restingBlockDefs.map((def, index) => {

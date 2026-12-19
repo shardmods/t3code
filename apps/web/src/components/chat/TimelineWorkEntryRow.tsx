@@ -1,3 +1,4 @@
+import { VibeEditButton } from "./VibeTurnEditor";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { workEntryIconName } from "@t3tools/client-runtime/work-log/entry-icon";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
@@ -45,12 +46,14 @@ import { useMcpServerIcon } from "./McpServerIconsContext";
 import { McpSignInCard } from "./McpSignInCard";
 import * as DateTime from "effect/DateTime";
 import {
+  BrainIcon,
   ChevronRightIcon,
   CircleAlertIcon,
   ExternalLinkIcon,
   XIcon,
   RotateCcwIcon,
 } from "lucide-react";
+import { useVibeCustomStore } from "./vibeCustomStore";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { Button, InlineButton } from "../ui/button";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
@@ -313,19 +316,40 @@ function ReasoningTraceEntry({
   return (
     <>
       {text ? (
-        <ChatMarkdown
-          className="text-foreground"
-          text={text}
-          cwd={ctx.markdownCwd}
-          threadRef={ctx.threadRef ?? undefined}
-          skills={ctx.skills}
-          isStreaming={isStreaming}
-          streamingId={entry.id}
-          headingLevelOffset={MESSAGE_HEADING_LEVEL}
-          onUseArtifactTemplate={ctx.onUseArtifactTemplate}
-          onImageExpand={ctx.onImageExpand}
-          lineBreaks
-        />
+        <>
+          <ChatMarkdown
+            className="text-foreground"
+            text={text}
+            cwd={ctx.markdownCwd}
+            threadRef={ctx.threadRef ?? undefined}
+            skills={ctx.skills}
+            isStreaming={isStreaming}
+            streamingId={entry.id}
+            headingLevelOffset={MESSAGE_HEADING_LEVEL}
+            onUseArtifactTemplate={ctx.onUseArtifactTemplate}
+            onImageExpand={ctx.onImageExpand}
+            lineBreaks
+          />
+          {!isStreaming && ctx.threadRef?.threadId ? (
+            <div className="mt-1.5 flex flex-wrap items-center gap-2" onClick={stopRowToggle}>
+              {entry.runId && <VibeEditButton target={{ kind: "thought", runId: entry.runId, text }} />}
+              <button
+                type="button"
+                onClick={() => {
+                  const tid = ctx.threadRef?.threadId;
+                  if (!tid) return;
+                  const store = useVibeCustomStore.getState();
+                  store.patchThreadState(tid, { reasoningPrefill: text });
+                  store.setDrawerOpen(tid, true);
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/50 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              >
+                <BrainIcon className="size-3" />
+                Use as Thought prefill
+              </button>
+            </div>
+          ) : null}
+        </>
       ) : null}
       {pending || error || unavailable ? (
         <TurnItemDetailStatus pending={pending} error={error} unavailable={unavailable} />

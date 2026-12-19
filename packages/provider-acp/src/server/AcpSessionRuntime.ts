@@ -1021,6 +1021,8 @@ export interface AcpSessionRuntimeStartResult {
 }
 
 export interface AcpSessionActivationOptions {
+  /** Observe quarantined history without publishing it as new conversation events. */
+  readonly onReplay?: (notification: EffectAcpSchema.SessionNotification) => void;
   readonly mcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
@@ -1761,6 +1763,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             }),
           );
         }
+        if (loadingThisSession) gate.value.onReplay?.(notification);
         if (sessionUpdateIsReplay(notification)) {
           return;
         }
@@ -2087,6 +2090,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   const runLoadSessionWithReplayIdle = (
     loadPayload: EffectAcpSchema.LoadSessionRequest,
     initializeResult: EffectAcpSchema.InitializeResponse,
+    onReplay?: AcpSessionActivationOptions["onReplay"],
   ): Effect.Effect<EffectAcpSchema.LoadSessionResponse, EffectAcpErrors.AcpError> =>
     sessionLoadSemaphore.withPermits(1)(
       Effect.gen(function* () {
@@ -2101,6 +2105,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           sessionLoadGateRef,
           Option.some({
             active: true,
+            ...(onReplay === undefined ? {} : { onReplay }),
             sessionId: loadPayload.sessionId,
             lastActivityAtMillis: undefined,
             idleGap: sessionLoadReplayIdleGap,
@@ -2125,7 +2130,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             Effect.map(Option.map((response) => ({ response, provisional: false }))),
           );
           const loadOrReplayIdle =
-            options.sessionLoadReplayIdleReadiness === true
+            onReplay === undefined && options.sessionLoadReplayIdleReadiness === true
               ? Effect.gen(function* () {
                   const idleFiber = yield* waitForSessionLoadReplayIdle({
                     gateRef: sessionLoadGateRef,
@@ -2682,7 +2687,11 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             ...sessionSetupFields(started.initializeResult),
             mcpServers: sessionMcpServers(started.initializeResult, activationOptions),
           } satisfies EffectAcpSchema.LoadSessionRequest;
-          return runLoadSessionWithReplayIdle(requestPayload, started.initializeResult);
+          return runLoadSessionWithReplayIdle(
+            requestPayload,
+            started.initializeResult,
+            activationOptions?.onReplay,
+          );
         }),
         Effect.flatMap((response) => adoptSession(sessionId, response)),
         Effect.tap((started) => followLateSessionLoad(started)),
