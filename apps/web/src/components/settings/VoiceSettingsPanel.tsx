@@ -64,6 +64,13 @@ import { msg, T, useGT, useLocale, useMessages, Var, plural, part, type Msg } fr
 
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { supportsAppleSpeechLocale, useAppleSpeechLocales } from "../../speech/appleSpeech";
+import {
+  cancelParakeetDownload,
+  downloadParakeet,
+  PARAKEET_LABEL,
+  removeParakeet,
+  useParakeet,
+} from "../../speech/parakeetSpeech";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import {
@@ -1429,6 +1436,46 @@ function TranscriptionTest(props: {
   );
 }
 
+/** The model that runs in this tab: its one download, and a way to free the space. */
+function ParakeetModelRow() {
+  const gt = useGT();
+  const { phase, downloaded, total, error } = useParakeet();
+  const megabytes = Math.round(total / 1e6);
+  return (
+    <SettingsRow
+      title={gt({ context: "speech-to-text model setting" })`Model`}
+      devicePreference
+      description={
+        phase === "downloading"
+          ? gt`Downloading ${{ done: Math.round(downloaded / 1e6) }} of ${{ megabytes }} MB…`
+          : phase === "ready"
+            ? gt`Saved in this browser. Audio is transcribed here and never uploaded.`
+            : (error ??
+              gt`Needs one ${{ megabytes }} MB download. Then audio is transcribed here and never uploaded.`)
+      }
+      control={
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            if (phase === "downloading") cancelParakeetDownload();
+            else if (phase === "ready") void removeParakeet();
+            else void downloadParakeet();
+          }}
+        >
+          {phase === "downloading" ? (
+            <T>Cancel</T>
+          ) : phase === "ready" ? (
+            <T>Remove</T>
+          ) : (
+            <T>Download</T>
+          )}
+        </Button>
+      }
+    />
+  );
+}
+
 export function VoiceSettingsPanel() {
   const [rawAudio, setRawAudio] = useRawAudioChoice();
   const messages = useMessages();
@@ -1444,10 +1491,13 @@ export function VoiceSettingsPanel() {
     supportsAppleSpeechLocale(appleSpeechLocales, settings.speechLanguage)
       ? [...appleSpeechLocales, settings.speechLanguage]
       : appleSpeechLocales;
-  const appleSpeechAvailable = appleSpeechLocales.length > 0;
-  const appleSpeechLabel = appleSpeechAvailable
-    ? APPLE_SPEECH_LABEL
-    : gt`Apple Speech (unavailable)`;
+  const parakeet = useParakeet();
+  const parakeetAvailable = parakeet.phase !== "unsupported";
+  const deviceSpeechAvailable = parakeetAvailable || appleSpeechLocales.length > 0;
+  const deviceSpeechName = parakeetAvailable ? PARAKEET_LABEL : APPLE_SPEECH_LABEL;
+  const deviceSpeechLabel = deviceSpeechAvailable
+    ? deviceSpeechName
+    : gt`${{ name: APPLE_SPEECH_LABEL }} (unavailable)`;
   const canManageKey = useEnvironmentScope(destination.environmentId, AuthSettingsWriteScope);
   const [pendingCloud, setPendingCloud] = useState<{
     provider: CloudSpeechProvider;
@@ -1559,7 +1609,7 @@ export function VoiceSettingsPanel() {
     <SettingsPageContainer
       searchTargetFallbacks={{
         "speech-language":
-          model || destination.cloudProvider || destination.device
+          model || destination.cloudProvider || (destination.device && !parakeetAvailable)
             ? undefined
             : "voice-transcription-destination",
         "speech-translate-to-english":
@@ -1608,8 +1658,10 @@ export function VoiceSettingsPanel() {
                   setPendingCloud(null);
                   const chosen = environmentChoices.find((choice) => choice.value === value);
                   if (value === OFF) chooseAudioDestination(null);
-                  else if (value === DEVICE) chooseAudioDestination({ kind: "device" });
-                  else if (chosen)
+                  else if (value === DEVICE) {
+                    chooseAudioDestination({ kind: "device" });
+                    void downloadParakeet();
+                  } else if (chosen)
                     chooseAudioDestination({
                       kind: "environment",
                       environmentId: chosen.environment.environmentId,
@@ -1635,7 +1687,7 @@ export function VoiceSettingsPanel() {
                       )}
                       <span className="truncate">
                         {destination.device ? (
-                          appleSpeechLabel
+                          deviceSpeechLabel
                         ) : destination.cloudProvider ? (
                           <T>
                             <Var>{CLOUD_SPEECH_LABELS[destination.cloudProvider]}</Var>
@@ -1665,15 +1717,15 @@ export function VoiceSettingsPanel() {
                       <T>Off</T>
                     </span>
                   </SelectItem>
-                  {(appleSpeechAvailable || destination.device) && (
+                  {(deviceSpeechAvailable || destination.device) && (
                     <SelectGroup>
                       <SelectGroupLabel>
-                        <T>On this Mac</T>
+                        {parakeetAvailable ? <T>In this browser</T> : <T>On this Mac</T>}
                       </SelectGroupLabel>
                       <SelectItem value={DEVICE}>
                         <span className="flex items-center gap-2">
                           <LaptopIcon aria-hidden className="size-4" />
-                          {appleSpeechLabel}
+                          {deviceSpeechLabel}
                         </span>
                       </SelectItem>
                     </SelectGroup>
@@ -1776,6 +1828,7 @@ export function VoiceSettingsPanel() {
             }
           />
         )}
+        {destination.device && parakeetAvailable ? <ParakeetModelRow /> : null}
         {prepared ? (
           <SpeechModelSummaryRow
             prepared={prepared}
@@ -1790,7 +1843,7 @@ export function VoiceSettingsPanel() {
             control={<Skeleton shape="card" className="h-8 w-40 sm:h-7" />}
           />
         ) : null}
-        {(model || destination.cloudProvider || destination.device) && (
+        {(model || destination.cloudProvider || (destination.device && !parakeetAvailable)) && (
           <SettingsRow
             {...setting("speech-language")}
             devicePreference
@@ -1961,7 +2014,7 @@ export function VoiceSettingsPanel() {
               devicePreference
               description={
                 destination.device
-                  ? gt`Apple Speech handles silence itself.`
+                  ? gt`${{ name: deviceSpeechName }} handles silence itself.`
                   : destination.cloudProvider === "openai"
                     ? gt`OpenAI handles silence itself.`
                     : gt`Skip silence and background noise before transcribing.`
@@ -1983,7 +2036,7 @@ export function VoiceSettingsPanel() {
               devicePreference
               description={
                 destination.device
-                  ? gt`Not available with Apple Speech.`
+                  ? gt`Not available with ${{ name: deviceSpeechName }}.`
                   : gt`Drop “um” and “uh” from transcripts.`
               }
               control={

@@ -50,6 +50,14 @@ import { usePrimaryEnvironmentId } from "../state/environments";
 import { environmentPresentations } from "../state/presentation";
 import { useEnvironmentScope, usePreparedConnection } from "../state/session";
 import { useAppleSpeechLocales } from "./appleSpeech";
+import {
+  cancelParakeetDownload,
+  downloadParakeet,
+  PARAKEET_LABEL,
+  prewarmParakeet,
+  readParakeet,
+  useParakeet,
+} from "./parakeetSpeech";
 import { preferredSpeechLanguages } from "./preferredSpeechLanguages";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
 import {
@@ -169,6 +177,7 @@ export function useVoiceTranscriptionDestination() {
   const choice = useAudioChoice();
   const grant = choice === "off" ? null : choice;
   const appleSpeechAvailable = useAppleSpeechLocales().length > 0;
+  const parakeetAvailable = useParakeet().phase !== "unsupported";
   const device = hydrated && grant?.destination.kind === "device";
   const environmentId =
     hydrated && grant && grant.destination.kind !== "device"
@@ -212,12 +221,14 @@ export function useVoiceTranscriptionDestination() {
     // The chosen environment runs on this machine.
     ...(clientHost ? { clientHost: true } : {}),
     environmentId,
-    ...(device ? { device: true, onDevice: appleSpeechAvailable } : {}),
+    ...(device ? { device: true, onDevice: appleSpeechAvailable || parakeetAvailable } : {}),
     ...(provider ? { cloudProvider: provider } : {}),
     ...(model ? { cloudModel: model } : {}),
     grantId: grant?.id ?? null,
     label: device
-      ? APPLE_SPEECH_LABEL
+      ? parakeetAvailable
+        ? PARAKEET_LABEL
+        : APPLE_SPEECH_LABEL
       : provider && environmentLabel !== null
         ? gt`${{ provider: CLOUD_SPEECH_LABELS[provider] }} via ${{ environment: environmentLabel }}`
         : environmentLabel,
@@ -235,6 +246,8 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   const destination = useVoiceTranscriptionDestination();
   const prepared = destination.prepared;
   const onDevice = destination.onDevice === true;
+  const parakeet = useParakeet();
+  const parakeetDownloading = onDevice && parakeet.phase === "downloading";
   const grantId = destination.grantId;
   const cloudProvider = destination.cloudProvider;
   const cloudModel = destination.cloudModel;
@@ -553,7 +566,29 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     }
   });
 
+  const downloadSpeechInBrowser = useStableCallback(async () => {
+    if (parakeetDownloading) return;
+    await downloadParakeet();
+    const { phase, error } = readParakeet();
+    if (phase === "ready")
+      toastManager.add({
+        type: "success",
+        title: m(msg("Voice input is ready")),
+        description: m(msg("Press the microphone to start dictating.")),
+      });
+    else if (error)
+      toastManager.add({
+        type: "error",
+        title: m(msg("Could not download the speech model")),
+        description: error,
+      });
+  });
+
   const cancelSetupDownload = useStableCallback(async () => {
+    if (parakeetDownloading) {
+      cancelParakeetDownload();
+      return;
+    }
     if (!prepared || !setupModelId) return;
     startRequestRef.current += 1;
     setSetup((current) => ({ ...current, open: false, inline: false, downloading: false }));
@@ -659,6 +694,10 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     }
     const request = ++startRequestRef.current;
     const owner = latestRef.current.input.ownerKey;
+    if (onDevice && (parakeet.phase === "missing" || parakeetDownloading)) {
+      await downloadSpeechInBrowser();
+      return;
+    }
     if (onDevice || cloudProvider) {
       await destinationSession.start(createTarget());
       return;
@@ -787,6 +826,9 @@ export function useEnvironmentSpeechInput(input: HookInput) {
           },
         }
       : {}),
+    ...(parakeetDownloading && !rawAudio
+      ? { download: { downloaded: parakeet.downloaded, total: parakeet.total } }
+      : {}),
     state,
     preview: state.phase === "recording" || state.phase === "transcribing" ? preview : null,
     level,
@@ -800,6 +842,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     start,
     rawAudio,
     prewarm: useStableCallback(() => {
+      if (onDevice && !rawAudio) prewarmParakeet();
       if (rawAudio || !grantId || !prepared || cloudProvider || onDevice || state.phase !== "idle")
         return;
       // A cached missing-model status can predate a model selection; the environment decides.

@@ -1,6 +1,24 @@
 {
   "customNotices": [
     {
+      "bundles": ["web"],
+      "license": "MIT",
+      "name": "ONNX Runtime Web (in-browser speech)",
+      "sourceUrl": "https://github.com/microsoft/onnxruntime",
+      "generatedNotices": [
+        { "licenseId": "MIT", "copyrights": ["Copyright (c) Microsoft Corporation"] }
+      ]
+    },
+    {
+      "bundles": ["web"],
+      "license": "MIT",
+      "name": "parakeet.js (in-browser speech)",
+      "sourceUrl": "https://github.com/ysdede/parakeet.js",
+      "generatedNotices": [
+        { "licenseId": "MIT", "copyrights": ["Copyright (c) 2025 Yunus Seyhan Dede"] }
+      ]
+    },
+    {
       "bundles": ["desktop", "mobile"],
       "license": "MIT",
       "name": "Apple Speech engine (adapted from @react-native-ai/apple)",

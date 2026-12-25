@@ -57,6 +57,8 @@ const mocks = vi.hoisted(() => ({
   committed: vi.fn(),
   draft: "",
   appleSpeech: false,
+  parakeet: { phase: "unsupported", downloaded: 0, total: 1, error: null },
+  parakeetDownloads: 0,
   storedDraft: "" as string | null,
   renders: 0,
   onLevel: undefined as ((level: number) => void) | undefined,
@@ -196,6 +198,20 @@ vi.mock("@t3tools/client-runtime/voice-input", async (importOriginal) => ({
 vi.mock("./appleSpeech", () => ({
   useAppleSpeechLocales: () => (mocks.appleSpeech ? ["en-US"] : []),
 }));
+vi.mock("./parakeetSpeech", () => ({
+  PARAKEET_LABEL: "Parakeet Ultra",
+  useParakeet: () => mocks.parakeet,
+  readParakeet: () => mocks.parakeet,
+  downloadParakeet: async () => {
+    mocks.parakeetDownloads += 1;
+    mocks.parakeet = { ...mocks.parakeet, phase: "ready" };
+  },
+  cancelParakeetDownload() {},
+  prewarmParakeet() {},
+  createParakeetVoiceInputPlatform: (
+    input: Omit<Parameters<typeof createBrowserVoiceInputPlatform>[0], "prepared">,
+  ) => mockPlatform("parakeet", input),
+}));
 vi.mock("./browserVoiceInput", () => ({
   createAppleSpeechVoiceInputPlatform: (
     input: Omit<Parameters<typeof createBrowserVoiceInputPlatform>[0], "prepared">,
@@ -277,6 +293,8 @@ function setup(options: { readonly destination?: string | null } = {}) {
   mocks.committed.mockClear();
   mocks.draft = "";
   mocks.appleSpeech = false;
+  mocks.parakeet = { ...mocks.parakeet, phase: "unsupported" };
+  mocks.parakeetDownloads = 0;
   mocks.storedDraft = "";
 }
 
@@ -439,6 +457,25 @@ it.each([true])(
     expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("dictated", expect.anything());
   },
 );
+
+it("downloads Parakeet on the first press, then transcribes in this browser, never an environment", async () => {
+  setup();
+  mocks.parakeet = { ...mocks.parakeet, phase: "missing" };
+  chooseAudioDestination({ kind: "device" });
+  await using screen = await render(<Probe />);
+  expect(mocks.voice.transcriptionEnvironmentLabel).toBe("Parakeet Ultra");
+  await act(() => mocks.voice.start());
+  expect(mocks.parakeetDownloads).toBe(1);
+  expect(mocks.microphoneRequests).toEqual([]);
+
+  await screen.rerender(<Probe />);
+  await act(() => mocks.voice.start());
+  await act(() => mocks.voice.stop());
+  expect(mocks.parakeetDownloads).toBe(1);
+  expect(new Set([...mocks.platforms, ...mocks.transcribeCalls])).toEqual(new Set(["parakeet"]));
+  expect(mocks.statusRequests).toEqual([]);
+  expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("dictated", expect.anything());
+});
 
 it.each([["a stored thread draft keeps recording into it", true, false]])(
   "when the editor switches owner mid-recording, %s",
