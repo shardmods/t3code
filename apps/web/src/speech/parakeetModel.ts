@@ -1,4 +1,5 @@
 // Parakeet Ultra (CC BY 4.0), one of T3's own speech models, exported for browsers with 8-bit weights.
+// /root/fork-ops/bin/parakeet-update.sh rewrites the revision, sizes and checksums when a new export passes its test.
 const REPOSITORY = "Olicorne/parakeet-tdt-0.6b-v3-ultra-onnx";
 const REVISION = "1024c48eabd5238be40858ec784ddd2c67ab0a5a";
 
@@ -30,7 +31,9 @@ export const PARAKEET_SOURCES = [
   `/speech-model/${REVISION}/`,
 ];
 
-export const PARAKEET_CACHE = `t3-parakeet-${REVISION.slice(0, 12)}`;
+/** Every revision's cache starts with this, so a new model can find and replace the old one. */
+export const PARAKEET_CACHE_PREFIX = "t3-parakeet-";
+export const PARAKEET_CACHE = `${PARAKEET_CACHE_PREFIX}${REVISION.slice(0, 12)}`;
 /** Saved once every file matched its checksum. */
 export const PARAKEET_VERIFIED_KEY = "/parakeet/verified";
 export const parakeetPartKey = (file: ModelFile, index: number) =>

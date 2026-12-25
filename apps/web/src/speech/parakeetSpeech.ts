@@ -8,7 +8,12 @@ import { msg } from "gt-react";
 import { useSyncExternalStore } from "react";
 
 import { createBrowserPcmCapture } from "./browserPcmCapture";
-import { PARAKEET_BYTES, PARAKEET_CACHE, PARAKEET_VERIFIED_KEY } from "./parakeetModel";
+import {
+  PARAKEET_BYTES,
+  PARAKEET_CACHE,
+  PARAKEET_CACHE_PREFIX,
+  PARAKEET_VERIFIED_KEY,
+} from "./parakeetModel";
 
 /** A product name, shown untranslated. */
 export const PARAKEET_LABEL = "Parakeet Ultra";
@@ -44,13 +49,29 @@ function publish(change: Partial<ParakeetState>) {
   listeners.forEach((notify) => notify());
 }
 
+const isSaved = async (cache: string) =>
+  (await (await caches.open(cache)).match(PARAKEET_VERIFIED_KEY)) !== undefined;
+
+const olderCaches = async () =>
+  (await caches.keys()).filter(
+    (name) => name.startsWith(PARAKEET_CACHE_PREFIX) && name !== PARAKEET_CACHE,
+  );
+
+async function removeOlderModels() {
+  await Promise.all((await olderCaches()).map((name) => caches.delete(name)));
+}
+
 async function probeSupport() {
   // The desktop app has Apple Speech or its own local engine instead.
   if (window.desktopBridge || !window.isSecureContext || !("gpu" in navigator)) return;
   const gpu = navigator.gpu as { requestAdapter(): Promise<object | null> };
   if (!(await gpu.requestAdapter())) return;
-  const saved = await (await caches.open(PARAKEET_CACHE)).match(PARAKEET_VERIFIED_KEY);
+  const saved = await isSaved(PARAKEET_CACHE);
   publish({ phase: saved ? "ready" : "missing" });
+  if (saved) await removeOlderModels();
+  // Someone who already uses an older model gets its replacement without asking again.
+  else if ((await Promise.all((await olderCaches()).map(isSaved))).includes(true))
+    await downloadParakeet();
 }
 
 function subscribe(listener: () => void) {
@@ -123,6 +144,7 @@ export async function downloadParakeet() {
   try {
     await ask({ type: "download" });
     publish({ phase: "ready" });
+    await removeOlderModels();
   } catch (error) {
     // Cancelling already moved on. Finished parts stay saved, so the next try resumes.
     if (readParakeet().phase === "downloading")
@@ -175,8 +197,7 @@ export function createParakeetVoiceInputPlatform(input: {
         } catch (cause) {
           throwIfVoiceTranscriptionAborted(signal);
           // The browser can evict the saved model. The next press then downloads it again.
-          const saved = await (await caches.open(PARAKEET_CACHE)).match(PARAKEET_VERIFIED_KEY);
-          if (!saved) publish({ phase: "missing", downloaded: 0 });
+          if (!(await isSaved(PARAKEET_CACHE))) publish({ phase: "missing", downloaded: 0 });
           throw new VoiceTranscriptionError({
             code: "transcription-failed",
             message: cause instanceof Error ? cause.message : String(cause),

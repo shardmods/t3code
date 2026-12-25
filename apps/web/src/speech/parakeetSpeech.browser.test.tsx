@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vite-plus/test";
 
 import { render, stubGlobal } from "../../test/render";
-import { PARAKEET_CACHE, PARAKEET_VERIFIED_KEY } from "./parakeetModel";
+import { PARAKEET_CACHE, PARAKEET_CACHE_PREFIX, PARAKEET_VERIFIED_KEY } from "./parakeetModel";
 
 type Request = { readonly type: string; readonly id: number; readonly pcm?: Float32Array };
 let workers: FakeWorker[] = [];
@@ -25,15 +25,17 @@ class FakeWorker {
   }
 }
 
-/** A fresh copy of the module, with an empty model cache unless `saved`. */
-async function open(options: { readonly gpu: boolean; readonly saved?: boolean }) {
+const OLDER_CACHE = `${PARAKEET_CACHE_PREFIX}older`;
+
+/** A fresh copy of the module, with an empty model cache unless `saved` names one. */
+async function open(options: { readonly gpu: boolean; readonly saved?: string }) {
   workers = [];
   const stubbedWorker = stubGlobal("Worker", FakeWorker);
   const requestAdapter = vi.fn(async () => (options.gpu ? {} : null));
   Object.defineProperty(navigator, "gpu", { configurable: true, value: { requestAdapter } });
   await caches.delete(PARAKEET_CACHE);
   if (options.saved)
-    await (await caches.open(PARAKEET_CACHE)).put(PARAKEET_VERIFIED_KEY, new Response("ok"));
+    await (await caches.open(options.saved)).put(PARAKEET_VERIFIED_KEY, new Response("ok"));
   // The query gives each test its own module state; the browser never reloads a plain URL.
   const speech = (await import(
     /* @vite-ignore */ `./parakeetSpeech.ts?instance=${instances++}`
@@ -50,7 +52,7 @@ async function open(options: { readonly gpu: boolean; readonly saved?: boolean }
       await screen[Symbol.asyncDispose]();
       stubbedWorker[Symbol.dispose]();
       Reflect.deleteProperty(navigator, "gpu");
-      await caches.delete(PARAKEET_CACHE);
+      await Promise.all([PARAKEET_CACHE, OLDER_CACHE].map((name) => caches.delete(name)));
     },
   };
 }
@@ -78,6 +80,16 @@ it("downloads once, reports progress, and explains a failure", async () => {
   expect(speech.readParakeet()).toMatchObject({ phase: "ready", error: null });
 });
 
+it("replaces an older saved model by itself, and keeps the old files until the new ones work", async () => {
+  await using parakeet = await open({ gpu: true, saved: OLDER_CACHE });
+  const { speech } = parakeet;
+  await vi.waitFor(() => expect(speech.readParakeet().phase).toBe("downloading"));
+  expect(await caches.has(OLDER_CACHE)).toBe(true);
+  workers[0]!.reply({ type: "done", id: 0 });
+  await vi.waitFor(async () => expect(await caches.has(OLDER_CACHE)).toBe(false));
+  expect(speech.readParakeet().phase).toBe("ready");
+});
+
 it("cancels a download without reporting an error", async () => {
   await using parakeet = await open({ gpu: true });
   const { speech } = parakeet;
@@ -89,7 +101,7 @@ it("cancels a download without reporting an error", async () => {
 });
 
 it("transcribes a recording in the worker, and asks for a new download once the browser evicts it", async () => {
-  await using parakeet = await open({ gpu: true, saved: true });
+  await using parakeet = await open({ gpu: true, saved: PARAKEET_CACHE });
   const { speech } = parakeet;
   expect(speech.readParakeet().phase).toBe("ready");
   const platform = speech.createParakeetVoiceInputPlatform({
